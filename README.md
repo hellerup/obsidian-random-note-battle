@@ -45,7 +45,18 @@ damage: 2d6+4
 ---
 ```
 
-Inline fields (`hp:: 38`) and the YAML in a `statblock` code block work too. `damage` can be a number or dice, written `2d6` or `2T6`. Missing values use the defaults in the settings, where you can also change the property names.
+Inline fields (`hp:: 38`) and the YAML in a `statblock` code block work too. `damage` can be a number or dice, written `2d6` or `2T6`. You can change the property names in the settings.
+
+Any value a note does not have uses its default, which you can also change in the settings:
+
+| Stat | Default |
+| --- | --- |
+| `hp` | 20 |
+| `ac` | 12 |
+| `attack` | 4 |
+| `damage` | `1d8+2` |
+
+With `fair: true`, every note uses these defaults.
 
 ## Rules
 
