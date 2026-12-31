@@ -1,0 +1,87 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Note Battle demo</title>
+<link rel="stylesheet" href="../styles.css">
+<style>
+  :root { --background-secondary:#f3f1f6; --background-modifier-border:#d8d3e0; --text-muted:#625b70; --text-normal:#221d2c;
+    --text-error:#b3261e; --radius-m:8px; --font-ui-small:13px }
+  body { font: 15px system-ui; margin: 20px auto; max-width: 860px; padding: 0 16px; color: #221d2c }
+  button { padding: 6px 12px; border-radius: 6px; border: 1px solid #bbb; background: #fff; color: #221d2c; cursor: pointer }
+  .mod-cta { background: #6b4fd8; color: #fff; border-color: #6b4fd8 }
+  .modal { position: fixed; inset: 0; margin: auto; background: #fff; border-radius: 10px; box-shadow: 0 10px 60px #0008; display: flex; flex-direction: column; overflow: hidden; z-index: 9 }
+  pre { white-space: pre-wrap; font-size: 12px }
+</style>
+<!-- Runs the built main.js against a small stand-in for the Obsidian API. Serve the plugin folder and open /test/demo.html. -->
+<div id="page"></div><pre id="saved"></pre>
+<script>
+const $ = HTMLElement.prototype;
+$.addClass = function (...c) { this.classList.add(...c.flatMap((x) => x.split(" "))); };
+$.removeClass = function (c) { this.classList.remove(c); };
+$.setText = function (t) { this.textContent = t; };
+$.empty = function () { this.replaceChildren(); };
+$.createEl = function (tag, o = {}) { const e = document.createElement(tag); if (o.cls) e.className = o.cls; if (o.text) e.textContent = o.text; this.append(e); return e; };
+$.createDiv = function (o) { return this.createEl("div", o); };
+
+class TFile {} class TFolder {}
+class Component { registerEvent() {} registerDomEvent(el, t, f) { el.addEventListener(t, f); } }
+class MarkdownRenderChild extends Component { constructor(el) { super(); this.containerEl = el; } }
+class Modal {
+  constructor(app) { this.app = app; this.modalEl = document.createElement("div"); this.modalEl.className = "modal"; this.titleEl = this.modalEl.createEl("h3"); this.contentEl = this.modalEl.createDiv({ cls: "modal-content" }); }
+  open() { document.body.append(this.modalEl); this.onOpen(); }
+  close() { this.modalEl.remove(); this.onClose(); }
+}
+class Plugin extends Component {
+  commands = {}; blocks = {};
+  constructor(app) { super(); this.app = app; }
+  loadData() { return null; } saveData() {} addSettingTab() {} addRibbonIcon() {}
+  addCommand(c) { this.commands[c.id] = c; }
+  registerMarkdownCodeBlockProcessor(n, f) { this.blocks[n] = f; }
+}
+class Notice { constructor(m) { console.log("NOTICE", m); saved.textContent += `Notice: ${m}\n`; } }
+
+const beasts = [["Goblin", 14, 15, "1d6+2"], ["Ancient Red Dragon", 60, 19, "2d10+4"], ["Owlbear", 38, 13, "2d6+4"], ["Gelatinous Cube", 50, 6, "3d6"],
+  ["Skeleton", 16, 13, "1d6+2"], ["The Tax Collector of Waterdeep", 24, 12, "1d8+3"], ["Bandit Captain", 32, 15, "1d6+3"], ["Mimic", 36, 12, "1d8+3"],
+  ["Wolf", 13, 13, "2d4+2"], ["Cultist", 11, 12, "1d6+1"]];
+const texts = {}, caches = {};
+const files = beasts.map(([name, hp, ac, damage], i) => {
+  const f = Object.assign(new TFile(), { path: `Monsters/${name}.md`, basename: name, extension: "md" });
+  // Alternate between properties and inline fields.
+  if (i % 2) { texts[f.path] = `hp:: ${hp}\nac:: ${ac}\ndamage:: ${damage}\nkind:: beast\n`; caches[f.path] = {}; }
+  else { texts[f.path] = ""; caches[f.path] = { frontmatter: { hp, ac, damage, tags: ["monster"] } }; }
+  return f;
+});
+const home = Object.assign(new TFile(), { path: "Session.md", basename: "Session", extension: "md" });
+texts[home.path] = "# Session\n```battle\nfolder: Monsters\n```\nAfter the block";
+const app = {
+  vault: {
+    getMarkdownFiles: () => [...files, home], getFolderByPath: (p) => (p === "Monsters" ? {} : null),
+    getFileByPath: (p) => [...files, home].find((f) => f.path === p) ?? null, getAllLoadedFiles: () => [],
+    cachedRead: async (f) => texts[f.path],
+    process: async (f, fn) => { texts[f.path] = fn(texts[f.path]); saved.textContent += texts[f.path] + "\n"; },
+  },
+  metadataCache: {
+    getFileCache: (f) => caches[f.path], getCache: () => null, on() {},
+    getFirstLinkpathDest: (l) => files.find((f) => f.basename === l || f.path === l) ?? null,
+  },
+  workspace: { getActiveFile: () => home, on() {}, getLeaf: () => ({ openFile: (f) => console.log("OPEN", f.path) }) },
+  fileManager: { generateMarkdownLink: (f) => `[[${f.basename}]]` },
+};
+const obsidian = {
+  Plugin, Modal, Notice, MarkdownRenderChild, TFile, TFolder, PluginSettingTab: class {}, Setting: class {}, AbstractInputSuggest: class {},
+  getAllTags: (c) => (c.frontmatter?.tags ?? []).map((t) => `#${t}`), parseLinktext: (l) => ({ path: l.split("#")[0] }), parseYaml: () => null,
+};
+const module = { exports: {} };
+const require = () => obsidian;
+async function boot() {
+  const code = await (await fetch("../main.js")).text();
+  new Function("module", "exports", "require", code)(module, module.exports, require);
+  window.plugin = new module.exports.default(app);
+  await plugin.onload();
+  const blocks = new URLSearchParams(location.search).getAll("block");
+  for (const source of blocks.length ? blocks : ["title: Who ambushes the party?\nfolder: Monsters", "tag: #monster", "property: kind = beast", "fodler: x"]) {
+    const el = page.createDiv();
+    plugin.blocks.battle(source, el, { sourcePath: home.path, addChild: (c) => c.onload(), getSectionInfo: () => ({ lineEnd: 3 }) });
+  }
+}
+boot();
+</script>
