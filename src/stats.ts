@@ -1,5 +1,5 @@
 import { normalizeKey } from "./config";
-import { averageDice, parseDice } from "./dice";
+import { averageDice, parseDice, toText } from "./dice";
 import type { Stats } from "./sim";
 
 export type Fields = Record<string, unknown>;
@@ -33,7 +33,7 @@ export function parseInlineFields(text: string): Fields {
 export const extractStatblock = (text: string) => text.match(/```statblock\s*\n([\s\S]*?)```/)?.[1];
 
 function toNumber(value: unknown): number | undefined {
-  const text = String(value ?? "").trim();
+  const text = toText(value).trim();
   // "45 (6d10+12)" means 45, while a bare "6d10+12" means its average.
   const leading = text.match(/^[+-]?\d+(?:\.\d+)?(?!\s*[dt]\s*\d|\d|\.)/i);
   if (leading) return Math.round(Number(leading[0]));
@@ -41,13 +41,13 @@ function toNumber(value: unknown): number | undefined {
   return dice ? Math.round(averageDice(dice)) : undefined;
 }
 
-function find(sources: Fields[], keys: string): unknown {
+function find(sources: Fields[], keys: string): string | undefined {
   const names = keys.split(",").map(normalizeKey).filter(Boolean);
   for (const source of sources) {
     for (const name of names) {
       const value = source[name];
-      const scalar = Array.isArray(value) ? value[0] : value;
-      if (scalar !== undefined && scalar !== null && scalar !== "" && typeof scalar !== "object") return scalar;
+      const text = toText(Array.isArray(value) ? (value as unknown[])[0] : value);
+      if (text) return text;
     }
   }
   return undefined;
@@ -58,8 +58,8 @@ function fromActions(sources: Fields[]): { attack?: number; damage?: string } {
   for (const source of sources) {
     if (!Array.isArray(source.actions)) continue;
     for (const action of source.actions as Fields[]) {
-      const text = String(action?.desc ?? "");
-      const damage = String(action?.damage_dice ?? "") || text.match(/\d*\s*[dt]\d+(?:\s*[+-]\s*\d+)?/i)?.[0];
+      const text = toText(action?.desc);
+      const damage = toText(action?.damage_dice) || text.match(/\d*\s*[dt]\d+(?:\s*[+-]\s*\d+)?/i)?.[0];
       if (!damage) continue;
       const attack = action?.attack_bonus ?? text.match(/([+-]\d+)/)?.[1];
       return { damage, attack: toNumber(attack) };
@@ -75,6 +75,6 @@ export function readStats(sources: Fields[], keys: StatKeys, defaults: Stats): S
     hp: Math.max(1, toNumber(find(sources, keys.hp)) ?? defaults.hp),
     ac: toNumber(find(sources, keys.ac)) ?? defaults.ac,
     attack: toNumber(find(sources, keys.attack)) ?? action.attack ?? defaults.attack,
-    damage: damage !== undefined && parseDice(damage) ? String(damage) : defaults.damage,
+    damage: damage && parseDice(damage) ? damage : defaults.damage,
   };
 }

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import esbuild from "esbuild";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
 
 const out = new URL("./.build/lib.mjs", import.meta.url);
 mkdirSync(new URL("./.build/", import.meta.url), { recursive: true });
@@ -96,6 +99,60 @@ test("block settings", () => {
   assert.deepEqual(parseConfig("folder: /").folders, [""]);
   assert.throws(() => parseConfig("max: lots"), /number/);
   assert.throws(() => parseConfig("fodler: x"), /Unknown/);
+});
+
+test("settings work on old and new Obsidian versions", async () => {
+  const stub = `
+    export const drawn = [];
+    export class PluginSettingTab { constructor() { this.containerEl = { empty() {} }; } }
+    const input = (kind) => ({ kind, setLimits() { return this; }, addOptions() { return this; }, setValue(v) { this.value = v; return this; }, onChange(f) { this.change = f; return this; } });
+    export class Setting {
+      constructor() { drawn.push(this); }
+      setName(n) { this.name = n; return this; } setDesc() { return this; } setHeading() { return this; }
+      addSlider(f) { f(this.input = input("slider")); return this; }
+      addDropdown(f) { f(this.input = input("dropdown")); return this; }
+      addText(f) { f(this.input = input("text")); return this; }
+    }`;
+  const file = new URL("./.build/settings.mjs", import.meta.url);
+  await esbuild.build({
+    stdin: { contents: 'export * from "./src/settings.ts"; export { drawn } from "obsidian";', resolveDir: root },
+    bundle: true, format: "esm", outfile: fileURLToPath(file),
+    plugins: [{ name: "stub", setup(b) {
+      b.onResolve({ filter: /^obsidian$/ }, () => ({ path: "obsidian", namespace: "stub" }));
+      b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: stub }));
+    } }],
+  });
+  const { DEFAULT_SETTINGS, NoteBattleSettingTab, drawn } = await import(file);
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  let saves = 0;
+  const tab = new NoteBattleSettingTab({}, { settings, saveData: async () => void saves++ });
+
+  // Every control reads its current value, accepts it, and writes it back unchanged.
+  const controls = tab.getSettingDefinitions().flatMap((d) => d.items ?? [d]).map((d) => d.control);
+  assert.equal(controls.length, 11);
+  for (const { key, validate } of controls) {
+    const value = tab.getControlValue(key);
+    assert.notEqual(value, undefined, key);
+    assert.equal(validate?.(value), undefined, key);
+    await tab.setControlValue(key, value);
+  }
+  assert.deepEqual(settings, DEFAULT_SETTINGS);
+  assert.equal(saves, 11);
+
+  tab.display();
+  const field = (name) => drawn.find((s) => s.name === name).input;
+  assert.equal(drawn.length, 13);
+  field("Default hit points").change("35");
+  field("Default hit points").change("0");
+  field("Default armor class").change("abc");
+  field("Default damage").change("2d6");
+  field("Hit points property").change("life");
+  field("Battle length").change(30);
+  field("When a note is hit").change("onehit");
+  assert.deepEqual(settings.defaults, { hp: 35, ac: 12, attack: 4, damage: "2d6" });
+  assert.equal(settings.keys.hp, "life");
+  assert.equal(settings.duration, 30);
+  assert.equal(settings.mode, "onehit");
 });
 
 test("stats from properties, inline fields and statblocks", () => {

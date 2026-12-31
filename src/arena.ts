@@ -81,8 +81,7 @@ export class Arena {
     private readonly battle: Battle,
     private readonly callbacks: ArenaCallbacks,
   ) {
-    const doc = container.ownerDocument;
-    this.win = doc.defaultView ?? window;
+    this.win = container.ownerDocument.defaultView ?? window;
     this.calm = this.win.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     // Created first: this is the call that throws when WebGL is unavailable.
@@ -93,15 +92,14 @@ export class Arena {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
     this.renderer.domElement.className = "nb-canvas";
-    this.overlay = doc.createElement("div");
-    this.overlay.className = "nb-overlay";
-    container.append(this.renderer.domElement, this.overlay);
+    container.append(this.renderer.domElement);
+    this.overlay = container.createDiv({ cls: "nb-overlay" });
 
     const count = battle.fighters.length;
     this.radius = Math.min(8.5, 1.9 + count * 0.42);
     this.distance = 11 + this.radius * 1.9;
-    this.buildWorld(doc);
-    this.actors = battle.fighters.map((_, i) => this.buildActor(i, doc));
+    this.buildWorld();
+    this.actors = battle.fighters.map((_, i) => this.buildActor(i));
 
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(container);
@@ -128,10 +126,11 @@ export class Arena {
       if (object instanceof THREE.InstancedMesh) object.dispose();
       if (object instanceof THREE.Light) object.dispose();
       if (!(object instanceof THREE.Mesh)) return;
-      object.geometry.dispose();
-      for (const material of [object.material].flat() as THREE.MeshStandardMaterial[]) {
-        material.map?.dispose();
-        material.dispose();
+      const { geometry, material } = object as THREE.Mesh;
+      geometry.dispose();
+      for (const one of Array.isArray(material) ? material : [material]) {
+        if (one instanceof THREE.MeshStandardMaterial) one.map?.dispose();
+        one.dispose();
       }
     });
     this.renderer.dispose();
@@ -143,7 +142,7 @@ export class Arena {
 
   // ---------------------------------------------------------------- setup
 
-  private buildWorld(doc: Document) {
+  private buildWorld() {
     const { scene, radius } = this;
     const night = new THREE.Color(0x191428);
     scene.background = night;
@@ -169,7 +168,7 @@ export class Arena {
     const floorRadius = radius + 2.6;
     const floor = new THREE.Mesh(
       new THREE.CircleGeometry(floorRadius, 72),
-      new THREE.MeshStandardMaterial({ map: this.floorTexture(doc), roughness: 0.95 }),
+      new THREE.MeshStandardMaterial({ map: this.floorTexture(), roughness: 0.95 }),
     );
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
@@ -239,9 +238,9 @@ export class Arena {
     scene.add(this.particles);
   }
 
-  private floorTexture(doc: Document): THREE.CanvasTexture {
+  private floorTexture(): THREE.CanvasTexture {
     const size = 1024;
-    const canvas = doc.createElement("canvas");
+    const canvas = createEl("canvas");
     canvas.width = canvas.height = size;
     const ctx = canvas.getContext("2d")!;
     ctx.fillStyle = "#4d4258";
@@ -274,27 +273,18 @@ export class Arena {
     return texture;
   }
 
-  private buildActor(index: number, doc: Document): Actor {
+  private buildActor(index: number): Actor {
     const { fighters } = this.battle;
     const fighter = fighters[index];
     const toughest = Math.max(...fighters.map((f) => f.hp));
     const size = 0.82 + 0.36 * Math.sqrt(fighter.hp / toughest);
-    const model = buildFighter(fighter, index, size, doc);
+    const model = buildFighter(fighter, index, size);
     this.scene.add(model.root);
 
     const angle = (index / fighters.length) * Math.PI * 2;
-    const label = doc.createElement("div");
-    label.className = "nb-label";
-    const name = doc.createElement("div");
-    name.className = "nb-label-name";
-    name.textContent = fighter.name;
-    const track = doc.createElement("div");
-    track.className = "nb-hp";
-    const bar = doc.createElement("div");
-    bar.className = "nb-hp-fill";
-    track.append(bar);
-    label.append(name, track);
-    this.overlay.append(label);
+    const label = this.overlay.createDiv({ cls: "nb-label" });
+    label.createDiv({ cls: "nb-label-name", text: fighter.name });
+    const bar = label.createDiv({ cls: "nb-hp" }).createDiv({ cls: "nb-hp-fill" });
 
     return {
       model, angle, label, bar,
@@ -533,10 +523,7 @@ export class Arena {
   }
 
   private popup(at: THREE.Vector3, text: string, className: string) {
-    const el = this.container.ownerDocument.createElement("div");
-    el.className = `nb-popup ${className}`;
-    el.textContent = text;
-    this.overlay.append(el);
+    const el = this.overlay.createDiv({ cls: `nb-popup ${className}`, text });
     this.popups.push({ el, at: at.clone().setY(at.y + 0.5), born: this.time });
   }
 

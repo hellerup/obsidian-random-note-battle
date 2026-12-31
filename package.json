@@ -1,6 +1,6 @@
 {
   "name": "note-battle",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Obsidian plugin: pick a random note by letting notes fight in a 3D arena",
   "main": "main.js",
   "private": true,
