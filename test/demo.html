@@ -22,6 +22,8 @@ $.empty = function () { this.replaceChildren(); };
 $.createEl = function (tag, o = {}) { const e = document.createElement(tag); if (o.cls) e.className = o.cls; if (o.text) e.textContent = o.text; this.append(e); return e; };
 $.createDiv = function (o) { return this.createEl("div", o); };
 
+window.createEl = (tag) => document.createElement(tag);
+
 class TFile {} class TFolder {}
 class Component { registerEvent() {} registerDomEvent(el, t, f) { el.addEventListener(t, f); } }
 class MarkdownRenderChild extends Component { constructor(el) { super(); this.containerEl = el; } }

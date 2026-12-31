@@ -1,7 +1,7 @@
 {
   "id": "note-battle",
   "name": "Note Battle",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minAppVersion": "1.5.7",
   "description": "Pick a random note by letting your notes fight it out in a 3D arena. Uses hp, ac and damage from each note.",
   "author": "Martin",

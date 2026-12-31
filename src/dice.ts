@@ -1,5 +1,9 @@
 export type Rng = () => number;
 
+/** Text for a value read from a note. Lists and nested objects have no sensible text, so they count as empty. */
+export const toText = (value: unknown): string =>
+  typeof value === "string" ? value : typeof value === "number" || typeof value === "boolean" ? String(value) : "";
+
 /** Small seedable generator (mulberry32), so a battle can be replayed and tested. */
 export function createRng(seed: number): Rng {
   let a = seed >>> 0;
@@ -37,7 +41,7 @@ const DICE_EXPRESSION = /(\d*)\s*[dt]\s*(\d+)(?:\s*[+-]\s*\d+(?:\s*[dt]\s*\d+)?)
 
 /** Parses "7", "2d6+3", "1T8 + 1d4", "5 (1d6+2) slashing". Returns null when there is nothing to roll. */
 export function parseDice(input: unknown): Dice | null {
-  const text = String(input ?? "").replace(/[−–]/g, "-");
+  const text = toText(input).replace(/[−–]/g, "-");
   const expression = text.match(DICE_EXPRESSION)?.[0];
   if (!expression) {
     const flat = text.match(/-?\d+/);

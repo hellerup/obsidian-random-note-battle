@@ -51,8 +51,8 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, width: number, maxLin
 }
 
 /** The page itself: coloured header, a face, the note title, then scribbled lines. */
-function pageTexture(name: string, color: THREE.Color, doc: Document): THREE.CanvasTexture {
-  const canvas = doc.createElement("canvas");
+function pageTexture(name: string, color: THREE.Color): THREE.CanvasTexture {
+  const canvas = createEl("canvas");
   canvas.width = 384;
   canvas.height = 500;
   const ctx = canvas.getContext("2d")!;
@@ -97,8 +97,8 @@ function pageTexture(name: string, color: THREE.Color, doc: Document): THREE.Can
 }
 
 /** The back of the page, so a fighter is still recognisable when it faces away. */
-function backTexture(name: string, color: THREE.Color, doc: Document): THREE.CanvasTexture {
-  const canvas = doc.createElement("canvas");
+function backTexture(name: string, color: THREE.Color): THREE.CanvasTexture {
+  const canvas = createEl("canvas");
   canvas.width = 384;
   canvas.height = 500;
   const ctx = canvas.getContext("2d")!;
@@ -162,7 +162,7 @@ function buildWeapon(kind: number, color: THREE.Color): THREE.Group {
   return g;
 }
 
-export function buildFighter(fighter: Fighter, index: number, size: number, doc: Document): FighterModel {
+export function buildFighter(fighter: Fighter, index: number, size: number): FighterModel {
   const color = fighterColor(index);
   const root = new THREE.Group();
   const body = new THREE.Group();
@@ -170,9 +170,9 @@ export function buildFighter(fighter: Fighter, index: number, size: number, doc:
   root.scale.setScalar(size);
 
   const paper = new THREE.MeshStandardMaterial({ color: 0xe9dcbb, roughness: 0.9 });
-  const front = new THREE.MeshStandardMaterial({ map: pageTexture(fighter.name, color, doc), roughness: 0.85 });
+  const front = new THREE.MeshStandardMaterial({ map: pageTexture(fighter.name, color), roughness: 0.85 });
   const back = new THREE.MeshStandardMaterial({ color, roughness: 0.8 });
-  const cover = new THREE.MeshStandardMaterial({ map: backTexture(fighter.name, color, doc), roughness: 0.8 });
+  const cover = new THREE.MeshStandardMaterial({ map: backTexture(fighter.name, color), roughness: 0.8 });
   const page = new THREE.BoxGeometry(PAGE_W, PAGE_H, 0.07, 10, 8, 1);
   // Curl the page a little so it reads as paper instead of a plank.
   const p = page.attributes.position;

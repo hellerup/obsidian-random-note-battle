@@ -20,16 +20,14 @@ export interface BattleViewOptions {
 
 const DEATHS = ["is torn to shreds", "is crumpled up", "is archived for good", "is struck from the vault", "is deleted"];
 
-/** The arena with its log and result panel. Knows nothing about Obsidian. */
+/** The arena with its log and result panel. */
 export class BattleView {
   private arena: Arena | null = null;
   private readonly root: HTMLElement;
   private destroyed = false;
 
   constructor(parent: HTMLElement, private readonly options: BattleViewOptions) {
-    this.root = parent.ownerDocument.createElement("div");
-    this.root.className = "nb-battle";
-    parent.append(this.root);
+    this.root = parent.createDiv({ cls: "nb-battle" });
   }
 
   start(fighters: Fighter[]) {
@@ -38,20 +36,20 @@ export class BattleView {
     const { duration, mode } = this.options;
     const battle = createBattle(fighters, { seed: randomSeed(), duration, mode });
 
-    const stage = this.el("div", "nb-stage", this.root);
-    const count = this.el("div", "nb-count", stage, `${fighters.length} fighters`);
-    const skip = this.el("button", "nb-skip", stage, "Skip");
-    const log = this.el("div", "nb-log", this.root);
+    const stage = this.root.createDiv({ cls: "nb-stage" });
+    const count = stage.createDiv({ cls: "nb-count", text: `${fighters.length} fighters` });
+    const skip = stage.createEl("button", { cls: "nb-skip", text: "Skip" });
+    const log = this.root.createDiv({ cls: "nb-log" });
     const lines = this.logLines(battle);
     if (battle.damageScale > 1) {
-      this.el("div", "nb-log-line is-note", log, `Tough crowd: all damage ×${battle.damageScale}`);
+      log.createDiv({ cls: "nb-log-line is-note", text: `Tough crowd: all damage ×${battle.damageScale}` });
     }
 
     let standing = fighters.length;
     const onEvent = (event: BattleEvent) => {
       if (event.kill) count.textContent = --standing > 1 ? `${standing} standing` : "Winner!";
       if (event.kind === "clash") return;
-      const line = this.el("div", `nb-log-line${event.kill ? " is-kill" : ""}`, log, lines(event));
+      const line = log.createDiv({ cls: `nb-log-line${event.kill ? " is-kill" : ""}`, text: lines(event) });
       log.scrollTop = line.offsetTop;
     };
     const onEnd = () => {
@@ -64,7 +62,7 @@ export class BattleView {
       skip.addEventListener("click", () => this.arena?.skip());
     } catch (error) {
       console.error("Note Battle: could not start the 3D arena", error);
-      this.el("div", "nb-fallback", stage, "3D graphics are not available here, so this battle was fought on paper.");
+      stage.createDiv({ cls: "nb-fallback", text: "3D graphics are not available here, so this battle was fought on paper." });
       battle.events.forEach(onEvent);
       onEnd();
     }
@@ -93,31 +91,24 @@ export class BattleView {
   }
 
   private showResult(stage: HTMLElement, winner: Fighter) {
-    const panel = this.el("div", "nb-result", stage);
-    this.el("div", "nb-result-caption", panel, "Last note standing");
-    this.el("div", "nb-result-name", panel, winner.name);
-    const row = this.el("div", "nb-result-actions", panel);
+    const panel = stage.createDiv({ cls: "nb-result" });
+    panel.createDiv({ cls: "nb-result-caption", text: "Last note standing" });
+    panel.createDiv({ cls: "nb-result-name", text: winner.name });
+    const row = panel.createDiv({ cls: "nb-result-actions" });
     for (const action of this.options.actions) {
-      const button = this.el("button", action.primary ? "mod-cta" : "", row, action.label);
-      button.addEventListener("click", async () => {
+      const button = row.createEl("button", { cls: action.primary ? "mod-cta" : "", text: action.label });
+      button.addEventListener("click", () => {
         if (action.once) button.disabled = true;
-        await action.run(winner);
+        void action.run(winner);
       });
     }
-    const again = this.el("button", "", row, "Rematch");
-    again.addEventListener("click", async () => {
+    const again = row.createEl("button", { text: "Rematch" });
+    const rematch = async () => {
       again.disabled = true;
       const fighters = await this.options.rematch();
       if (fighters) this.start(fighters);
       else again.disabled = false;
-    });
-  }
-
-  private el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, parent: HTMLElement, text = "") {
-    const el = parent.ownerDocument.createElement(tag);
-    if (className) el.className = className;
-    if (text) el.textContent = text;
-    parent.append(el);
-    return el;
+    };
+    again.addEventListener("click", () => void rematch());
   }
 }

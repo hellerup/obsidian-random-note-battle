@@ -1,6 +1,6 @@
-import { App, PluginSettingTab, Setting } from "obsidian";
+import { App, PluginSettingTab, Setting, type SettingDefinitionControl, type SettingDefinitionItem } from "obsidian";
 import type NoteBattlePlugin from "./main";
-import { parseDice } from "./dice";
+import { parseDice, toText } from "./dice";
 import type { BattleMode, Stats } from "./sim";
 import type { StatKeys } from "./stats";
 
@@ -29,81 +29,119 @@ export const MIN_DURATION = 10;
 export const MAX_DURATION = 60;
 export const MAX_FIGHTERS = 24;
 
+const STATS: [keyof Stats, string][] = [
+  ["hp", "Hit points"], ["ac", "Armor class"], ["attack", "Attack bonus"], ["damage", "Damage"],
+];
+
 export class NoteBattleSettingTab extends PluginSettingTab {
   constructor(app: App, private readonly plugin: NoteBattlePlugin) {
     super(app, plugin);
   }
 
-  display(): void {
-    const { containerEl } = this;
-    const { settings } = this.plugin;
-    const save = () => this.plugin.saveData(settings);
-    containerEl.empty();
-
-    new Setting(containerEl)
-      .setName("Battle length")
-      .setDesc("Seconds from the first step into the arena to the winner.")
-      .addSlider((s) =>
-        s.setLimits(MIN_DURATION, MAX_DURATION, 1).setValue(settings.duration).onChange((v) => {
-          settings.duration = v;
-          void save();
-        }),
-      );
-    new Setting(containerEl)
-      .setName("Most fighters in one battle")
-      .setDesc("When more notes match, this many are drawn at random.")
-      .addSlider((s) =>
-        s.setLimits(2, MAX_FIGHTERS, 1).setValue(settings.max).onChange((v) => {
-          settings.max = v;
-          void save();
-        }),
-      );
-    new Setting(containerEl)
-      .setName("When a note is hit")
-      .addDropdown((d) =>
-        d
-          .addOptions({ hp: "It loses HP and dies at 0", onehit: "It dies at once" })
-          .setValue(settings.mode)
-          .onChange((v) => {
-            settings.mode = v as BattleMode;
-            void save();
-          }),
-      );
-
-    new Setting(containerEl)
-      .setName("Property names")
-      .setDesc("Where to find each value on a note. Separate alternatives with commas; the first match is used.")
-      .setHeading();
-    const names: [keyof StatKeys, string][] = [
-      ["hp", "Hit points"], ["ac", "Armor class"], ["attack", "Attack bonus"], ["damage", "Damage"],
+  /** Read by Obsidian 1.13 and later, which also makes these settings searchable. */
+  getSettingDefinitions(): SettingDefinitionItem[] {
+    return [
+      {
+        name: "Battle length",
+        desc: "Seconds from the first step into the arena to the winner.",
+        control: { type: "slider", key: "duration", min: MIN_DURATION, max: MAX_DURATION, step: 1 },
+      },
+      {
+        name: "Most fighters in one battle",
+        desc: "When more notes match, this many are drawn at random.",
+        control: { type: "slider", key: "max", min: 2, max: MAX_FIGHTERS, step: 1 },
+      },
+      {
+        name: "When a note is hit",
+        control: {
+          type: "dropdown",
+          key: "mode",
+          options: { hp: "It loses HP and dies at 0", onehit: "It dies at once" },
+        },
+      },
+      {
+        type: "group",
+        heading: "Property names (separate alternatives with commas)",
+        items: STATS.map(([stat, label]) => ({
+          name: `${label} property`,
+          control: {
+            type: "text",
+            key: `keys.${stat}`,
+            validate: (value: string) => (value.trim() ? undefined : "Enter at least one property name."),
+          },
+        })),
+      },
+      {
+        type: "group",
+        heading: "Values for notes without stats",
+        items: STATS.map(([stat, label]) => ({
+          name: `Default ${label.toLowerCase()}`,
+          control: {
+            type: "text",
+            key: `defaults.${stat}`,
+            validate: (value: string) => checkDefault(stat, value),
+          },
+        })),
+      },
     ];
-    for (const [key, label] of names) {
-      new Setting(containerEl).setName(label).addText((t) =>
-        t.setValue(settings.keys[key]).onChange((v) => {
-          settings.keys[key] = v.trim() || DEFAULT_SETTINGS.keys[key];
-          void save();
-        }),
-      );
-    }
+  }
 
-    new Setting(containerEl)
-      .setName("Values for notes without stats")
-      .setDesc("Used for each value a note does not have.")
-      .setHeading();
-    for (const [key, label] of names) {
-      new Setting(containerEl).setName(label).addText((t) =>
-        t.setValue(String(settings.defaults[key])).onChange((v) => {
-          if (key === "damage") {
-            if (!parseDice(v)) return;
-            settings.defaults.damage = v.trim();
-          } else {
-            const number = Number(v);
-            if (!v.trim() || !Number.isFinite(number)) return;
-            settings.defaults[key] = key === "hp" ? Math.max(1, Math.round(number)) : Math.round(number);
-          }
-          void save();
+  getControlValue(key: string): unknown {
+    const { settings } = this.plugin;
+    const [group, stat] = key.split(".") as [string, keyof Stats];
+    if (group === "keys") return settings.keys[stat];
+    if (group === "defaults") return String(settings.defaults[stat]);
+    return settings[key as "duration" | "max" | "mode"];
+  }
+
+  async setControlValue(key: string, value: unknown): Promise<void> {
+    const { settings } = this.plugin;
+    const [group, stat] = key.split(".") as [string, keyof Stats];
+    const text = toText(value).trim();
+    if (group === "keys") settings.keys[stat] = text;
+    else if (group === "defaults" && stat === "damage") settings.defaults.damage = text;
+    else if (group === "defaults" && stat !== "damage") settings.defaults[stat] = Math.round(Number(text));
+    else if (key === "mode") settings.mode = value as BattleMode;
+    else if (key === "duration" || key === "max") settings[key] = Number(value);
+    await this.plugin.saveData(settings);
+  }
+
+  /** Only called by Obsidian versions before 1.13. Draws the same definitions by hand. */
+  display(): void {
+    this.containerEl.empty();
+    for (const item of this.getSettingDefinitions()) {
+      if ("type" in item && item.type === "group") {
+        new Setting(this.containerEl).setName(item.heading ?? "").setHeading();
+        for (const child of item.items ?? []) this.addControl(child as SettingDefinitionControl);
+      } else {
+        this.addControl(item as SettingDefinitionControl);
+      }
+    }
+  }
+
+  private addControl({ name, desc, control }: SettingDefinitionControl) {
+    const setting = new Setting(this.containerEl).setName(name).setDesc(desc ?? "");
+    const value = this.getControlValue(control.key);
+    const save = (next: unknown) => void this.setControlValue(control.key, next);
+    if (control.type === "slider") {
+      setting.addSlider((s) =>
+        s.setLimits(control.min, control.max, control.step).setValue(value as number).onChange(save),
+      );
+    } else if (control.type === "dropdown") {
+      setting.addDropdown((d) => d.addOptions(control.options).setValue(value as string).onChange(save));
+    } else if (control.type === "text") {
+      setting.addText((t) =>
+        t.setValue(value as string).onChange((next) => {
+          if (!control.validate?.(next)) save(next);
         }),
       );
     }
   }
+}
+
+function checkDefault(stat: keyof Stats, value: string): string | undefined {
+  if (stat === "damage") return parseDice(value) ? undefined : "Enter a number or dice, such as 1d8+2.";
+  const number = Number(value);
+  if (!value.trim() || !Number.isFinite(number)) return "Enter a number.";
+  return stat === "hp" && number < 1 ? "Hit points must be at least 1." : undefined;
 }

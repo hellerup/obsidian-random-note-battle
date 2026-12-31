@@ -1,6 +1,6 @@
 import { App, TFile, getAllTags, parseLinktext, parseYaml } from "obsidian";
 import { type BattleConfig, type PropertyFilter } from "./config";
-import { createRng, randomSeed, shuffle } from "./dice";
+import { createRng, randomSeed, shuffle, toText } from "./dice";
 import { MAX_FIGHTERS, type NoteBattleSettings } from "./settings";
 import type { Fighter } from "./sim";
 import { extractStatblock, normalizeFields, parseInlineFields, readStats } from "./stats";
@@ -11,7 +11,7 @@ const frontmatter = (app: App, file: TFile) =>
 function valueMatches(value: unknown, wanted: string | undefined): boolean {
   if (wanted === undefined) return value !== undefined && value !== null && value !== false;
   const values = Array.isArray(value) ? value : [value];
-  const clean = (v: unknown) => String(v ?? "").trim().replace(/^\[\[|\]\]$/g, "").toLowerCase();
+  const clean = (v: unknown) => toText(v).trim().replace(/^\[\[|\]\]$/g, "").toLowerCase();
   return values.some((v) => clean(v) === clean(wanted));
 }
 
