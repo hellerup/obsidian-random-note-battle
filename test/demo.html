@@ -44,6 +44,8 @@ class Notice { constructor(m) { console.log("NOTICE", m); saved.textContent += `
 const beasts = [["Goblin", 14, 15, "1d6+2"], ["Ancient Red Dragon", 60, 19, "2d10+4"], ["Owlbear", 38, 13, "2d6+4"], ["Gelatinous Cube", 50, 6, "3d6"],
   ["Skeleton", 16, 13, "1d6+2"], ["The Tax Collector of Waterdeep", 24, 12, "1d8+3"], ["Bandit Captain", 32, 15, "1d6+3"], ["Mimic", 36, 12, "1d8+3"],
   ["Wolf", 13, 13, "2d4+2"], ["Cultist", 11, 12, "1d6+1"]];
+// Add ?extra=14 for a bigger crowd.
+for (let i = 1; i <= Number(new URLSearchParams(location.search).get("extra")); i++) beasts.push([`Extra ${i}`, 25, 10 + (i % 8), "1d8+2"]);
 const texts = {}, caches = {};
 const files = beasts.map(([name, hp, ac, damage], i) => {
   const f = Object.assign(new TFile(), { path: `Monsters/${name}.md`, basename: name, extension: "md" });
@@ -54,9 +56,25 @@ const files = beasts.map(([name, hp, ac, damage], i) => {
 });
 const home = Object.assign(new TFile(), { path: "Session.md", basename: "Session", extension: "md" });
 texts[home.path] = "# Session\n```battle\nfolder: Monsters\n```\nAfter the block";
+// Ideas as tasks, spread over two notes. The cache is built the way Obsidian does it.
+const addNote = (path, text, frontmatter) => {
+  const f = Object.assign(new TFile(), { path, basename: path.split("/").pop().slice(0, -3), extension: "md" });
+  texts[path] = text;
+  const listItems = [], tags = [];
+  text.split("\n").forEach((line, i) => {
+    const position = { start: { line: i } };
+    const item = line.match(/^\s*- (?:\[(.)\] )?/);
+    if (item) listItems.push({ task: item[1], position });
+    for (const [tag] of line.matchAll(/#[a-z]\w*/g)) tags.push({ tag, position });
+  });
+  caches[path] = { frontmatter, listItems, tags };
+  files.push(f);
+};
+addNote("Ideas/Projects.md", "# Projects\n- [ ] Build a robot that waters the plants #garden\n- [x] Already done\n- [ ] **Learn** to juggle [hp:: 45] [damage:: 2d6+3]\n- [ ] Write a short story about a lighthouse keeper who collects lost umbrellas 📅 2027-01-10\n- just a bullet");
+addNote("Ideas/Home.md", "- [ ] Paint the shed #garden\n- [ ] Fix the squeaky door\n  - [ ] Buy oil\n- [ ] Host a board game night with [[Bob|the neighbours]]");
 const app = {
   vault: {
-    getMarkdownFiles: () => [...files, home], getFolderByPath: (p) => (p === "Monsters" ? {} : null),
+    getMarkdownFiles: () => [...files, home], getFolderByPath: (p) => (["Monsters", "Ideas"].includes(p) ? {} : null),
     getFileByPath: (p) => [...files, home].find((f) => f.path === p) ?? null, getAllLoadedFiles: () => [],
     cachedRead: async (f) => texts[f.path],
     process: async (f, fn) => { texts[f.path] = fn(texts[f.path]); saved.textContent += texts[f.path] + "\n"; },
@@ -65,12 +83,13 @@ const app = {
     getFileCache: (f) => caches[f.path], getCache: () => null, on() {},
     getFirstLinkpathDest: (l) => files.find((f) => f.basename === l || f.path === l) ?? null,
   },
-  workspace: { getActiveFile: () => home, on() {}, getLeaf: () => ({ openFile: (f) => console.log("OPEN", f.path) }) },
+  workspace: { getActiveFile: () => home, on() {}, getLeaf: () => ({ openFile: (f, state) => console.log("OPEN", f.path, JSON.stringify(state)) }) },
   fileManager: { generateMarkdownLink: (f) => `[[${f.basename}]]` },
 };
 const obsidian = {
   Plugin, Modal, Notice, MarkdownRenderChild, TFile, TFolder, PluginSettingTab: class {}, Setting: class {}, AbstractInputSuggest: class {},
-  getAllTags: (c) => (c.frontmatter?.tags ?? []).map((t) => `#${t}`), parseLinktext: (l) => ({ path: l.split("#")[0] }), parseYaml: () => null,
+  getAllTags: (c) => [...(c.frontmatter?.tags ?? []).map((t) => `#${t}`), ...(c.tags ?? []).map((t) => t.tag)],
+  parseFrontMatterTags: (f) => f?.tags?.map((t) => `#${t}`) ?? null, parseLinktext: (l) => ({ path: l.split("#")[0] }), parseYaml: () => null,
 };
 const module = { exports: {} };
 const require = () => obsidian;
@@ -80,7 +99,7 @@ async function boot() {
   window.plugin = new module.exports.default(app);
   await plugin.onload();
   const blocks = new URLSearchParams(location.search).getAll("block");
-  for (const source of blocks.length ? blocks : ["title: Who ambushes the party?\nfolder: Monsters", "tag: #monster", "property: kind = beast", "fodler: x"]) {
+  for (const source of blocks.length ? blocks : ["title: Who ambushes the party?\nfolder: Monsters", "tag: #monster", "property: kind = beast", "tasks: true\nfolder: Ideas", "tasks: true\ntag: garden", "tasks: true", "fodler: x"]) {
     const el = page.createDiv();
     plugin.blocks.battle(source, el, { sourcePath: home.path, addChild: (c) => c.onload(), getSectionInfo: () => ({ lineEnd: 3 }) });
   }

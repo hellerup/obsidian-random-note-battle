@@ -1,3 +1,5 @@
+import type { Hero, WeaponKind } from "./options";
+import type { Task } from "./tasks";
 import { createRng, parseDice, pick, rollDice, rollDie, shuffle, type Dice, type Rng } from "./dice";
 
 export interface Stats {
@@ -8,8 +10,14 @@ export interface Stats {
 }
 
 export interface Fighter extends Stats {
+  /** Path of the note. */
   id: string;
   name: string;
+  /** Set when the fighter is a task inside that note. */
+  task?: Task;
+  /** Only changes how attacks look. */
+  weapon?: WeaponKind;
+  hero?: Hero;
 }
 
 export type BattleMode = "hp" | "onehit";

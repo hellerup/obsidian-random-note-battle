@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Models</title>
+<style>body{margin:0;zoom:.8;font:600 13px system-ui;color:#fff;background:#333;position:relative}canvas{display:block}</style>
+<script>
+  window.createEl = (tag) => document.createElement(tag);
+  const hero = new URLSearchParams(location.search).get("hero").replace(/[^a-z]/g, "");
+  addEventListener("DOMContentLoaded", () => {
+    const s = document.createElement("script");
+    s.src = `.build/models-${hero}.js?${Date.now()}`;
+    document.body.append(s);
+  });
+</script>
+<body></body>
