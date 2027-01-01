@@ -1,6 +1,7 @@
 import { AbstractInputSuggest, App, Modal, Setting, TFolder, getAllTags } from "obsidian";
-import { cleanFolder, cleanTag, emptyConfig, hasSource, parseProperty, type BattleConfig } from "./config";
-import { findNotes } from "./sources";
+import { cleanFolder, cleanTag, emptyConfig, countOf, hasSource, parseProperty, type BattleConfig } from "./config";
+import { ARENA_CHOICES, CHARACTER_CHOICES, type ArenaChoice, type CharacterChoice } from "./options";
+import { findContenders } from "./sources";
 
 class TextSuggest extends AbstractInputSuggest<string> {
   constructor(
@@ -30,6 +31,9 @@ export class LauncherModal extends Modal {
   private folder = "";
   private tag = "";
   private property = "";
+  private tasks = false;
+  private arena?: ArenaChoice;
+  private characters?: CharacterChoice;
   private fair = false;
   private check = 0;
 
@@ -47,6 +51,14 @@ export class LauncherModal extends Modal {
       for (const tag of (cache && getAllTags(cache)) ?? []) tags.add(tag.slice(1));
     }
 
+    new Setting(contentEl)
+      .setName("Who fights")
+      .addDropdown((d) =>
+        d.addOptions({ notes: "Notes", tasks: "Unchecked tasks" }).onChange((v) => {
+          this.tasks = v === "tasks";
+          void this.refresh();
+        }),
+      );
     const field = (name: string, desc: string, hint: string, options: string[], set: (v: string) => void) =>
       new Setting(contentEl).setName(name).setDesc(desc).addText((text) => {
         const change = (value: string) => {
@@ -59,9 +71,19 @@ export class LauncherModal extends Modal {
     field("Folder", "Includes subfolders.", "Encounters", folders.map((f) => f.path).sort(), (v) => (this.folder = v));
     field("Tag", "Includes nested tags.", "monster", [...tags].sort(), (v) => (this.tag = v));
     field("Property", "A property or an inline field on the note.", "type = monster", [], (v) => (this.property = v));
+    new Setting(contentEl).setName("Battleground").addDropdown((d) =>
+      d.addOptions({ "": "Same as in settings", ...ARENA_CHOICES }).onChange((v) => {
+        this.arena = (v || undefined) as ArenaChoice | undefined;
+      }),
+    );
+    new Setting(contentEl).setName("Characters").addDropdown((d) =>
+      d.addOptions({ "": "Same as in settings", ...CHARACTER_CHOICES }).onChange((v) => {
+        this.characters = (v || undefined) as CharacterChoice | undefined;
+      }),
+    );
     new Setting(contentEl)
       .setName("Same odds for everyone")
-      .setDesc("Ignore hp, ac and damage on the notes.")
+      .setDesc("Ignore the stats on notes and tasks.")
       .addToggle((t) => t.onChange((v) => (this.fair = v)));
 
     this.footer = new Setting(contentEl).addButton((b) => {
@@ -86,6 +108,9 @@ export class LauncherModal extends Modal {
     if (this.folder.trim()) config.folders.push(cleanFolder(this.folder));
     if (this.tag.trim()) config.tags.push(cleanTag(this.tag));
     if (this.property.trim()) config.properties.push(parseProperty(this.property));
+    config.tasks = this.tasks;
+    config.arena = this.arena;
+    config.characters = this.characters;
     config.fair = this.fair;
     return config;
   }
@@ -97,9 +122,10 @@ export class LauncherModal extends Modal {
     let ready = false;
     if (hasSource(config)) {
       try {
-        const { length } = await findNotes(this.app, config, this.sourcePath);
+        const { length } = await findContenders(this.app, config, this.sourcePath);
         ready = length > 1;
-        status = ready ? `${length} notes match.` : `${length || "No"} ${length ? "note matches" : "notes match"}. A battle needs two.`;
+        const found = `${countOf(config, length)} found.`;
+        status = ready ? found : `${found} A battle needs at least two.`;
       } catch (error) {
         status = (error as Error).message;
       }

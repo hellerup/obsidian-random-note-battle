@@ -1,6 +1,9 @@
 import { App, PluginSettingTab, Setting, type SettingDefinitionControl, type SettingDefinitionItem } from "obsidian";
 import type NoteBattlePlugin from "./main";
 import { parseDice, toText } from "./dice";
+import {
+  ARENA_CHOICES, CHARACTER_CHOICES, WEAPON_SETS, type ArenaChoice, type CharacterChoice, type WeaponSet,
+} from "./options";
 import type { BattleMode, Stats } from "./sim";
 import type { StatKeys } from "./stats";
 
@@ -8,6 +11,9 @@ export interface NoteBattleSettings {
   duration: number;
   max: number;
   mode: BattleMode;
+  arena: ArenaChoice;
+  weapons: WeaponSet;
+  characters: CharacterChoice;
   keys: StatKeys;
   defaults: Stats;
 }
@@ -16,6 +22,9 @@ export const DEFAULT_SETTINGS: NoteBattleSettings = {
   duration: 25,
   max: 12,
   mode: "hp",
+  arena: "random",
+  weapons: "all",
+  characters: "mixed",
   keys: {
     hp: "hp, hit_points, health, kp",
     ac: "ac, armor_class, armour_class",
@@ -60,6 +69,20 @@ export class NoteBattleSettingTab extends PluginSettingTab {
         },
       },
       {
+        name: "Battleground",
+        control: { type: "dropdown", key: "arena", options: ARENA_CHOICES },
+      },
+      {
+        name: "Characters",
+        desc: "Only changes how a battle looks. A class property on a note is always used, except for paper notes.",
+        control: { type: "dropdown", key: "characters", options: CHARACTER_CHOICES },
+      },
+      {
+        name: "Weapons",
+        desc: "Only changes how a battle looks. A weapon property on a note is always used.",
+        control: { type: "dropdown", key: "weapons", options: WEAPON_SETS },
+      },
+      {
         type: "group",
         heading: "Property names (separate alternatives with commas)",
         items: STATS.map(([stat, label]) => ({
@@ -91,7 +114,7 @@ export class NoteBattleSettingTab extends PluginSettingTab {
     const [group, stat] = key.split(".") as [string, keyof Stats];
     if (group === "keys") return settings.keys[stat];
     if (group === "defaults") return String(settings.defaults[stat]);
-    return settings[key as "duration" | "max" | "mode"];
+    return settings[key as "duration" | "max" | "mode" | "arena" | "weapons" | "characters"];
   }
 
   async setControlValue(key: string, value: unknown): Promise<void> {
@@ -102,6 +125,9 @@ export class NoteBattleSettingTab extends PluginSettingTab {
     else if (group === "defaults" && stat === "damage") settings.defaults.damage = text;
     else if (group === "defaults" && stat !== "damage") settings.defaults[stat] = Math.round(Number(text));
     else if (key === "mode") settings.mode = value as BattleMode;
+    else if (key === "arena") settings.arena = value as ArenaChoice;
+    else if (key === "characters") settings.characters = value as CharacterChoice;
+    else if (key === "weapons") settings.weapons = value as WeaponSet;
     else if (key === "duration" || key === "max") settings[key] = Number(value);
     await this.plugin.saveData(settings);
   }

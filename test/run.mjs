@@ -10,12 +10,12 @@ const out = new URL("./.build/lib.mjs", import.meta.url);
 mkdirSync(new URL("./.build/", import.meta.url), { recursive: true });
 await esbuild.build({
   stdin: {
-    contents: ["dice", "sim", "config", "stats"].map((m) => `export * from "./src/${m}";`).join("\n"),
+    contents: ["dice", "sim", "config", "stats", "tasks", "options"].map((m) => `export * from "./src/${m}";`).join("\n"),
     resolveDir: new URL("..", import.meta.url).pathname.replaceAll("%20", " "),
   },
   bundle: true, format: "esm", outfile: out.pathname.replaceAll("%20", " "),
 });
-const { averageDice, createBattle, createRng, parseConfig, parseDice, parseInlineFields, extractStatblock, readStats, rollDice } =
+const { isRanged, parseArena, parseHero, parseWeapon, pickArena, pickGear, readLooks, describeSource, hasSource, locateTask, readOpenTask, taskName, taskTags, averageDice, createBattle, createRng, parseConfig, parseDice, parseInlineFields, extractStatblock, readStats, rollDice } =
   await import(out);
 
 const fighter = (i, stats = {}) => ({ id: `${i}`, name: `N${i}`, hp: 20, ac: 12, attack: 4, damage: "1d8+2", ...stats });
@@ -101,6 +101,62 @@ test("block settings", () => {
   assert.throws(() => parseConfig("fodler: x"), /Unknown/);
 });
 
+test("reading tasks", () => {
+  assert.equal(readOpenTask("- [ ] Build a robot"), "Build a robot");
+  assert.equal(readOpenTask("\t* [ ] nested "), "nested");
+  assert.equal(readOpenTask("> 1. [ ] quoted"), "quoted");
+  for (const other of ["- [x] done", "- [-] cancelled", "- plain", "- [ ] ", "[ ] no bullet", undefined]) {
+    assert.equal(readOpenTask(other), undefined, other);
+  }
+  assert.equal(taskName("**Build** a [[Robot|big robot]] #idea/tech [hp:: 40] ➕ 2026-01-02 📅 2026-12-31 ⏫"), "Build a big robot");
+  assert.equal(taskName("Water plants 🔁 every week 📅 2026-12-31 ^abc-1"), "Water plants");
+  assert.equal(taskName("Read [this](https://example.com) in [[Books#New]]"), "Read this in Books");
+  assert.equal(taskName("Issue #42 (see notes)"), "Issue #42 (see notes)");
+  assert.equal(taskName("#idea"), "#idea");
+  assert.deepEqual(taskTags("x #Idea/Tech y #sjov-æøå"), ["idea/tech", "sjov-æøå"]);
+  const note = "# New line\n- [ ] A\n- [ ] B";
+  assert.equal(locateTask(note, { line: 2, text: "B" }), 2);
+  assert.equal(locateTask(note, { line: 1, text: "B" }), 2);
+  assert.equal(locateTask(note, { line: 9, text: "gone" }), 2);
+  assert.ok(hasSource(parseConfig("tasks: true")));
+  assert.equal(describeSource(parseConfig("tasks: true")), "Unchecked tasks in the whole vault");
+  assert.equal(describeSource(parseConfig("tasks: true\nfolder: Ideas")), "Unchecked tasks in Ideas");
+  assert.equal(parseConfig("tasks: false\nfolder: Ideas").tasks, false);
+});
+
+test("battlegrounds and weapons", () => {
+  assert.equal(parseConfig("arena: Night sky").arena, "sky");
+  assert.equal(parseConfig("battleground: forest").arena, "woods");
+  assert.equal(parseConfig("arena: random\nweapons: ranged").weapons, "ranged");
+  assert.equal(parseConfig("arena: random").arena, "random");
+  assert.equal(parseConfig("arena:").arena, undefined);
+  assert.throws(() => parseConfig("arena: moon"), /must be colosseum, woods/);
+  assert.throws(() => parseConfig("weapons: guns"), /all, melee or ranged/);
+  assert.equal(parseArena("constructor"), undefined);
+  const seen = new Set(Array.from({ length: 400 }, () => pickArena("random")));
+  assert.deepEqual([...seen].sort(), ["colosseum", "desert", "sky", "underground", "woods"]);
+  for (const [text, kind] of [["Heavy crossbow", "crossbow"], ["Longbow", "bow"], ["Bue", "bow"], ["Langbue +1", "bow"], ["Staff of fire", "wand"],
+    ["Longsword +1", "sword"], ["økse", "axe"], ["Warhammer", "hammer"], ["fists", undefined]]) assert.equal(parseWeapon(text), kind, text);
+  assert.deepEqual(readLooks([{ class: "Paladin 5" }, parseInlineFields("weapon:: Shortbow")]), { weapon: "bow", hero: "fighter" });
+  assert.deepEqual(readLooks([{}]), { weapon: undefined, hero: undefined });
+  for (const [text, hero] of [["High Priest", "cleric"], ["troldmand", "wizard"], ["Tyv", "rogue"], ["Warlock", "wizard"], ["baker", undefined]]) {
+    assert.equal(parseHero(text), hero, text);
+  }
+  assert.deepEqual(pickGear({ weapon: "bow" }, 0, "mixed", "melee"), { hero: "rogue", weapon: "bow" });
+  assert.deepEqual(pickGear({ hero: "wizard" }, 1, "fighter", "melee"), { hero: "wizard", weapon: "pencil" });
+  assert.deepEqual(pickGear({ hero: "wizard" }, 0, "paper", "all"), { hero: "paper", weapon: "sword" });
+  assert.equal(parseConfig("characters: Wizards").characters, "wizard");
+  assert.equal(parseConfig("characters: paper").characters, "paper");
+  assert.throws(() => parseConfig("characters: robots"), /must be mixed/);
+  for (const characters of ["mixed", "paper", "fighter", "wizard", "cleric", "rogue"]) {
+    const deal = (set) => Array.from({ length: 24 }, (_, i) => pickGear({}, i, characters, set));
+    assert.ok(deal("melee").every((g) => !isRanged(g.weapon)), characters);
+    assert.ok(deal("ranged").every((g) => isRanged(g.weapon)), characters);
+    assert.equal(new Set(deal("all").map((g) => g.hero)).size, characters === "mixed" ? 4 : 1);
+  }
+  assert.equal(new Set(Array.from({ length: 12 }, (_, i) => pickGear({}, i, "mixed", "all").weapon)).size, 8);
+});
+
 test("settings work on old and new Obsidian versions", async () => {
   const stub = `
     export const drawn = [];
@@ -123,13 +179,14 @@ test("settings work on old and new Obsidian versions", async () => {
     } }],
   });
   const { DEFAULT_SETTINGS, NoteBattleSettingTab, drawn } = await import(file);
+  assert.equal(DEFAULT_SETTINGS.arena, "random");
   const settings = structuredClone(DEFAULT_SETTINGS);
   let saves = 0;
   const tab = new NoteBattleSettingTab({}, { settings, saveData: async () => void saves++ });
 
   // Every control reads its current value, accepts it, and writes it back unchanged.
   const controls = tab.getSettingDefinitions().flatMap((d) => d.items ?? [d]).map((d) => d.control);
-  assert.equal(controls.length, 11);
+  assert.equal(controls.length, 14);
   for (const { key, validate } of controls) {
     const value = tab.getControlValue(key);
     assert.notEqual(value, undefined, key);
@@ -137,11 +194,11 @@ test("settings work on old and new Obsidian versions", async () => {
     await tab.setControlValue(key, value);
   }
   assert.deepEqual(settings, DEFAULT_SETTINGS);
-  assert.equal(saves, 11);
+  assert.equal(saves, 14);
 
   tab.display();
   const field = (name) => drawn.find((s) => s.name === name).input;
-  assert.equal(drawn.length, 13);
+  assert.equal(drawn.length, 16);
   field("Default hit points").change("35");
   field("Default hit points").change("0");
   field("Default armor class").change("abc");
@@ -149,6 +206,12 @@ test("settings work on old and new Obsidian versions", async () => {
   field("Hit points property").change("life");
   field("Battle length").change(30);
   field("When a note is hit").change("onehit");
+  field("Battleground").change("desert");
+  field("Weapons").change("ranged");
+  field("Characters").change("paper");
+  assert.equal(settings.characters, "paper");
+  assert.equal(settings.arena, "desert");
+  assert.equal(settings.weapons, "ranged");
   assert.deepEqual(settings.defaults, { hp: 35, ac: 12, attack: 4, damage: "2d6" });
   assert.equal(settings.keys.hp, "life");
   assert.equal(settings.duration, 30);

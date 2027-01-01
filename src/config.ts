@@ -1,3 +1,6 @@
+import {
+  ARENAS, CHARACTER_CHOICES, parseArena, WEAPON_SETS, type ArenaChoice, type CharacterChoice, type WeaponSet,
+} from "./options";
 import type { BattleMode } from "./sim";
 
 export interface BattleConfig {
@@ -7,12 +10,17 @@ export interface BattleConfig {
   notes: string[];
   /** Include every note linked from the note the battle is started in. */
   links: boolean;
+  /** Unchecked tasks fight instead of the notes they are written in. */
+  tasks: boolean;
   max?: number;
   duration?: number;
   mode?: BattleMode;
   /** Ignore the stats on the notes, giving everyone the same odds. */
   fair?: boolean;
   title?: string;
+  arena?: ArenaChoice;
+  weapons?: WeaponSet;
+  characters?: CharacterChoice;
 }
 
 export interface PropertyFilter {
@@ -22,7 +30,7 @@ export interface PropertyFilter {
 }
 
 export const emptyConfig = (): BattleConfig => ({
-  folders: [], tags: [], properties: [], notes: [], links: false,
+  folders: [], tags: [], properties: [], notes: [], links: false, tasks: false,
 });
 
 export const normalizeKey = (key: string) => key.trim().toLowerCase().replace(/[\s-]+/g, "_");
@@ -93,6 +101,7 @@ function apply(config: BattleConfig, key: string, value: string) {
       break;
     }
     case "links": config.links = isYes(text); break;
+    case "task": case "tasks": config.tasks = isYes(text); break;
     case "max": case "fighters": config.max = toNumber(key, text); break;
     case "duration": case "seconds": config.duration = toNumber(key, text); break;
     case "fair": config.fair = isYes(text); break;
@@ -101,13 +110,39 @@ function apply(config: BattleConfig, key: string, value: string) {
       if (text !== "hp" && text !== "onehit") throw new Error(`"mode" must be "hp" or "onehit".`);
       config.mode = text;
       break;
+    case "arena": case "battleground": case "map":
+      // Left empty, it counts as not set.
+      if (!text) break;
+      config.arena = parseArena(text);
+      if (!config.arena) throw new Error(`"${key}" must be ${Object.keys(ARENAS).join(", ")} or random.`);
+      break;
+    case "weapons":
+      if (!Object.hasOwn(WEAPON_SETS, text)) throw new Error('"weapons" must be all, melee or ranged.');
+      config.weapons = text as WeaponSet;
+      break;
+    case "character": case "characters": {
+      const choice = text.toLowerCase().replace(/s$/, "");
+      if (!text) break;
+      if (!Object.hasOwn(CHARACTER_CHOICES, choice)) {
+        throw new Error(`"${key}" must be ${Object.keys(CHARACTER_CHOICES).join(", ")}.`);
+      }
+      config.characters = choice as CharacterChoice;
+      break;
+    }
     default:
       throw new Error(`Unknown setting "${key}".`);
   }
 }
 
-export const hasSource = (c: BattleConfig) =>
+/** True when the settings say where to look, rather than only what to look for. */
+export const hasPlace = (c: BattleConfig) =>
   c.links || c.folders.length + c.tags.length + c.properties.length + c.notes.length > 0;
+
+/** Tasks can be gathered from the whole vault, but notes need to be narrowed down. */
+export const hasSource = (c: BattleConfig) => c.tasks || hasPlace(c);
+
+/** "1 note", "3 tasks" */
+export const countOf = (c: BattleConfig, n: number) => `${n} ${c.tasks ? "task" : "note"}${n === 1 ? "" : "s"}`;
 
 export function describeSource(c: BattleConfig): string {
   const filters = [
@@ -116,8 +151,13 @@ export function describeSource(c: BattleConfig): string {
     c.properties.length &&
       `with ${c.properties.map((p) => (p.value ? `${p.key} = ${p.value}` : p.key)).join(" and ")}`,
   ].filter(Boolean);
-  const parts = filters.length ? [`Notes ${filters.join(", ")}`] : [];
-  if (c.links) parts.push("Notes linked from here");
-  if (c.notes.length) parts.push(`${c.notes.length} listed ${c.notes.length === 1 ? "note" : "notes"}`);
+  if (c.tasks && !hasPlace(c)) return "Unchecked tasks in the whole vault";
+  const what = c.tasks ? "Unchecked tasks" : "Notes";
+  const parts = filters.length ? [`${what} ${filters.join(", ")}`] : [];
+  if (c.links) parts.push(c.tasks ? "Unchecked tasks in notes linked from here" : "Notes linked from here");
+  if (c.notes.length) {
+    const listed = `${c.notes.length} listed ${c.notes.length === 1 ? "note" : "notes"}`;
+    parts.push(c.tasks ? `Unchecked tasks in ${listed}` : listed);
+  }
   return parts.join(" + ");
 }

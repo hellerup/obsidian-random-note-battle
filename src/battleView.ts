@@ -1,5 +1,6 @@
 import { Arena } from "./arena";
 import { randomSeed } from "./dice";
+import { pickArena, type ArenaChoice, type CharacterChoice, type WeaponSet } from "./options";
 import { createBattle, type Battle, type BattleEvent, type BattleMode, type Fighter } from "./sim";
 
 export interface ResultAction {
@@ -13,6 +14,9 @@ export interface ResultAction {
 export interface BattleViewOptions {
   duration: number;
   mode: BattleMode;
+  arena: ArenaChoice;
+  weapons: WeaponSet;
+  characters: CharacterChoice;
   actions: ResultAction[];
   /** Called for a rematch, so new contenders can be drawn. Return null to cancel. */
   rematch(): Promise<Fighter[] | null>;
@@ -33,7 +37,7 @@ export class BattleView {
   start(fighters: Fighter[]) {
     if (this.destroyed) return;
     this.clear();
-    const { duration, mode } = this.options;
+    const { duration, mode, weapons, characters } = this.options;
     const battle = createBattle(fighters, { seed: randomSeed(), duration, mode });
 
     const stage = this.root.createDiv({ cls: "nb-stage" });
@@ -58,7 +62,7 @@ export class BattleView {
     };
 
     try {
-      this.arena = new Arena(stage, battle, { onEvent, onEnd });
+      this.arena = new Arena(stage, battle, { arena: pickArena(this.options.arena), weapons, characters, onEvent, onEnd });
       skip.addEventListener("click", () => this.arena?.skip());
     } catch (error) {
       console.error("Note Battle: could not start the 3D arena", error);
@@ -81,7 +85,11 @@ export class BattleView {
   }
 
   private logLines(battle: Battle) {
-    const name = (i: number) => battle.fighters[i].name;
+    // Tasks can be whole sentences, which would drown the log.
+    const name = (i: number) => {
+      const full = battle.fighters[i].name;
+      return full.length > 42 ? `${full.slice(0, 40).trimEnd()}…` : full;
+    };
     return (e: BattleEvent) => {
       const ac = battle.fighters[e.target].ac;
       if (!e.hit) return `${name(e.attacker)} misses ${name(e.target)} (${e.total} vs AC ${ac})`;
@@ -92,7 +100,7 @@ export class BattleView {
 
   private showResult(stage: HTMLElement, winner: Fighter) {
     const panel = stage.createDiv({ cls: "nb-result" });
-    panel.createDiv({ cls: "nb-result-caption", text: "Last note standing" });
+    panel.createDiv({ cls: "nb-result-caption", text: `Last ${winner.task ? "task" : "note"} standing` });
     panel.createDiv({ cls: "nb-result-name", text: winner.name });
     const row = panel.createDiv({ cls: "nb-result-actions" });
     for (const action of this.options.actions) {

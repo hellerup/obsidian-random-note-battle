@@ -2,13 +2,14 @@ import {
   App, MarkdownPostProcessorContext, MarkdownRenderChild, Modal, Notice, Plugin, TAbstractFile, TFile, TFolder,
 } from "obsidian";
 import { BattleView, type ResultAction } from "./battleView";
-import { describeSource, emptyConfig, hasSource, parseConfig, type BattleConfig } from "./config";
+import { countOf, describeSource, emptyConfig, hasSource, parseConfig, type BattleConfig } from "./config";
 import { LauncherModal } from "./launcher";
 import {
   DEFAULT_SETTINGS, MAX_DURATION, MIN_DURATION, NoteBattleSettingTab, type NoteBattleSettings,
 } from "./settings";
 import type { Fighter } from "./sim";
-import { drawFighters, fighterLimit, findNotes } from "./sources";
+import { drawFighters, fighterLimit, findContenders } from "./sources";
+import { locateTask } from "./tasks";
 
 const TEMPLATE = "```battle\nfolder: \ntag: \n```\n";
 
@@ -52,6 +53,16 @@ export default class NoteBattlePlugin extends Plugin {
       },
     });
     this.addCommand({
+      id: "start-tasks",
+      name: "Start a battle between the unchecked tasks in this note",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        if (file?.extension !== "md") return false;
+        if (!checking) void this.openArena({ ...emptyConfig(), notes: [file.path], tasks: true }, file.path);
+        return true;
+      },
+    });
+    this.addCommand({
       id: "insert-block",
       name: "Insert a battle block",
       editorCallback: (editor) => editor.replaceSelection(TEMPLATE),
@@ -60,9 +71,15 @@ export default class NoteBattlePlugin extends Plugin {
     this.registerEvent(
       this.app.workspace.on("file-menu", (menu, file) => {
         if (!(file instanceof TFolder)) return;
+        const folders = [file.isRoot() ? "" : file.path];
         menu.addItem((item) =>
           item.setTitle("Start a note battle here").setIcon("swords").onClick(() =>
-            this.openArena({ ...emptyConfig(), folders: [file.isRoot() ? "" : file.path] }, ""),
+            this.openArena({ ...emptyConfig(), folders }, ""),
+          ),
+        );
+        menu.addItem((item) =>
+          item.setTitle("Start a task battle here").setIcon("swords").onClick(() =>
+            this.openArena({ ...emptyConfig(), folders, tasks: true }, ""),
           ),
         );
       }),
@@ -105,6 +122,9 @@ export default class NoteBattlePlugin extends Plugin {
     return new BattleView(parent, {
       duration: Math.min(MAX_DURATION, Math.max(MIN_DURATION, config.duration ?? this.settings.duration)),
       mode: config.mode ?? this.settings.mode,
+      arena: config.arena ?? this.settings.arena,
+      weapons: config.weapons ?? this.settings.weapons,
+      characters: config.characters ?? this.settings.characters,
       actions,
       rematch: () => this.draw(config, sourcePath),
     });
@@ -112,14 +132,19 @@ export default class NoteBattlePlugin extends Plugin {
 
   async openWinner(winner: Fighter) {
     const file = this.app.vault.getFileByPath(winner.id);
-    if (file) await this.app.workspace.getLeaf("tab").openFile(file);
-    else new Notice(`${winner.name} no longer exists.`);
+    if (!file) {
+      new Notice(`${winner.id} no longer exists.`);
+      return;
+    }
+    const line = winner.task && locateTask(await this.app.vault.cachedRead(file), winner.task);
+    await this.app.workspace.getLeaf("tab").openFile(file, line === undefined ? {} : { eState: { line } });
   }
 
   /** Writes the winner into a note, after the given line or at the end. */
   async saveResult(target: TFile, winner: Fighter, afterLine?: number) {
     const file = this.app.vault.getFileByPath(winner.id);
     const link = file ? this.app.fileManager.generateMarkdownLink(file, target.path) : winner.name;
+    const result = winner.task ? `${winner.name} (from ${link})` : link;
     const now = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp =
@@ -128,9 +153,9 @@ export default class NoteBattlePlugin extends Plugin {
     await this.app.vault.process(target, (text) => {
       const lines = text.split("\n");
       const at = afterLine === undefined ? lines.length : afterLine + 1;
-      const result = ["", `**Battle winner:** ${link} (${stamp})`];
-      if (lines[at]?.trim()) result.push("");
-      lines.splice(at, 0, ...result);
+      const added = ["", `**Battle winner:** ${result} (${stamp})`];
+      if (lines[at]?.trim()) added.push("");
+      lines.splice(at, 0, ...added);
       return lines.join("\n");
     });
     new Notice(`Result added to ${target.basename}.`);
@@ -216,16 +241,16 @@ class BattleBlock extends MarkdownRenderChild {
     const { app } = this.plugin;
     const card = this.containerEl.createDiv({ cls: "nb-card" });
     const text = card.createDiv({ cls: "nb-card-text" });
-    text.createDiv({ cls: "nb-card-title", text: config.title ?? "Note battle" });
+    text.createDiv({ cls: "nb-card-title", text: config.title ?? (config.tasks ? "Task battle" : "Note battle") });
     const detail = text.createDiv({ cls: "nb-card-detail", text: describeSource(config) });
     const button = card.createEl("button", { cls: "mod-cta", text: "Start battle" });
 
     const count = async () => {
       try {
-        const { length } = await findNotes(app, config, this.ctx.sourcePath);
+        const { length } = await findContenders(app, config, this.ctx.sourcePath);
         const limit = fighterLimit(config, this.plugin.settings);
         const drawn = length > limit ? `, ${limit} drawn at random` : "";
-        detail.setText(`${describeSource(config)}: ${length} ${length === 1 ? "note" : "notes"}${drawn}`);
+        detail.setText(`${describeSource(config)}: ${countOf(config, length)}${drawn}`);
         detail.removeClass("nb-error");
       } catch (error) {
         detail.setText((error as Error).message);

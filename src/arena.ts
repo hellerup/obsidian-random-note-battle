@@ -1,6 +1,9 @@
 import * as THREE from "three";
-import { buildFighter, type FighterModel } from "./fighterModel";
+import { buildCharacter } from "./characters";
+import { buildProjectile, type FighterModel } from "./fighterModel";
+import { isRanged, pickGear, type ArenaKind, type CharacterChoice, type WeaponSet } from "./options";
 import type { Battle, BattleEvent } from "./sim";
+import { createWorld, type World } from "./worlds";
 
 interface Actor {
   model: FighterModel;
@@ -11,7 +14,7 @@ interface Actor {
   hp: number;
   alive: boolean;
   opponent: number;
-  action: { event: BattleEvent; from: THREE.Vector3 } | null;
+  action: { event: BattleEvent; from: THREE.Vector3; launch: number; launched: boolean } | null;
   struckAt: number;
   dodgedAt: number;
   diedAt: number;
@@ -21,13 +24,27 @@ interface Actor {
   bar: HTMLElement;
 }
 
+interface Projectile {
+  mesh: THREE.Object3D;
+  from: THREE.Vector3;
+  target: Actor;
+  launch: number;
+  impact: number;
+  /** How far beside the target it passes. 0 is a hit. */
+  wide: number;
+  trail: THREE.Color | null;
+}
+
 interface Popup {
   el: HTMLElement;
   at: THREE.Vector3;
   born: number;
 }
 
-export interface ArenaCallbacks {
+export interface ArenaOptions {
+  arena: ArenaKind;
+  weapons: WeaponSet;
+  characters: CharacterChoice;
   onEvent(event: BattleEvent): void;
   onEnd(): void;
 }
@@ -43,18 +60,33 @@ const damp = (from: number, to: number, rate: number, dt: number) => to + (from 
 const turn = (from: number, to: number, rate: number, dt: number) =>
   from + Math.atan2(Math.sin(to - from), Math.cos(to - from)) * (1 - Math.exp(-rate * dt));
 
+/** Frees the GPU memory of an object and everything in it. */
+function disposeObject(root: THREE.Object3D) {
+  root.traverse((object) => {
+    if (object instanceof THREE.InstancedMesh) object.dispose();
+    if (object instanceof THREE.Light) object.dispose();
+    if (!(object instanceof THREE.Mesh || object instanceof THREE.Points)) return;
+    const { geometry, material } = object as THREE.Mesh | THREE.Points;
+    geometry.dispose();
+    for (const one of Array.isArray(material) ? material : [material]) {
+      if (one instanceof THREE.MeshStandardMaterial || one instanceof THREE.PointsMaterial) one.map?.dispose();
+      one.dispose();
+    }
+  });
+}
+
 export class Arena {
   private readonly win: Window;
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(42, 1, 0.1, 120);
+  private readonly camera = new THREE.PerspectiveCamera(42, 1, 0.1, 200);
   private readonly renderer: THREE.WebGLRenderer;
   private readonly overlay: HTMLElement;
   private readonly observer: ResizeObserver;
   private readonly actors: Actor[];
   private readonly calm: boolean;
   private readonly radius: number;
-  private readonly flames: { light: THREE.PointLight; flame: THREE.Mesh; phase: number }[] = [];
-  private crowd!: THREE.InstancedMesh;
+  private readonly world: World;
+  private projectiles: Projectile[] = [];
   private cheer = 0;
   private particles!: THREE.InstancedMesh;
   private readonly bits = Array.from({ length: PARTICLES }, () => ({
@@ -79,7 +111,7 @@ export class Arena {
   constructor(
     private readonly container: HTMLElement,
     private readonly battle: Battle,
-    private readonly callbacks: ArenaCallbacks,
+    private readonly options: ArenaOptions,
   ) {
     this.win = container.ownerDocument.defaultView ?? window;
     this.calm = this.win.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -98,7 +130,8 @@ export class Arena {
     const count = battle.fighters.length;
     this.radius = Math.min(8.5, 1.9 + count * 0.42);
     this.distance = 11 + this.radius * 1.9;
-    this.buildWorld();
+    this.world = createWorld(options.arena, this.scene, this.radius, this.calm);
+    this.buildStage();
     this.actors = battle.fighters.map((_, i) => this.buildActor(i));
 
     this.observer = new ResizeObserver(() => this.resize());
@@ -113,7 +146,11 @@ export class Arena {
     const { events, fightEnd } = this.battle;
     while (this.resolved < events.length) this.impact(events[this.resolved++], true);
     this.started = events.length;
-    for (const actor of this.actors) actor.action = null;
+    for (const actor of this.actors) {
+      actor.action = null;
+      if (actor.model.ammo) actor.model.ammo.visible = true;
+    }
+    for (const { mesh } of this.projectiles) mesh.visible = false;
     this.time = Math.max(this.time, fightEnd + 0.8);
   }
 
@@ -122,17 +159,7 @@ export class Arena {
     this.disposed = true;
     this.win.cancelAnimationFrame(this.raf);
     this.observer.disconnect();
-    this.scene.traverse((object) => {
-      if (object instanceof THREE.InstancedMesh) object.dispose();
-      if (object instanceof THREE.Light) object.dispose();
-      if (!(object instanceof THREE.Mesh)) return;
-      const { geometry, material } = object as THREE.Mesh;
-      geometry.dispose();
-      for (const one of Array.isArray(material) ? material : [material]) {
-        if (one instanceof THREE.MeshStandardMaterial) one.map?.dispose();
-        one.dispose();
-      }
-    });
+    disposeObject(this.scene);
     this.renderer.dispose();
     // Browsers only allow a handful of live WebGL contexts, so give this one back right away.
     this.renderer.forceContextLoss();
@@ -142,91 +169,14 @@ export class Arena {
 
   // ---------------------------------------------------------------- setup
 
-  private buildWorld() {
-    const { scene, radius } = this;
-    const night = new THREE.Color(0x191428);
-    scene.background = night;
-    scene.fog = new THREE.Fog(night, radius * 3 + 8, radius * 6 + 22);
-    scene.add(new THREE.HemisphereLight(0xb4acea, 0x6b4c38, 2));
-
-    const moon = new THREE.DirectionalLight(0xfff0d8, 2.2);
-    const reach = radius + 4;
-    moon.position.set(6, 14, 7);
-    moon.castShadow = true;
-    moon.shadow.mapSize.set(2048, 2048);
-    Object.assign(moon.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: 40 });
-    moon.shadow.normalBias = 0.03;
-    scene.add(moon);
-
+  private buildStage() {
+    const { scene } = this;
     // A soft light that travels with the camera, so faces are readable from every side.
     const fill = new THREE.DirectionalLight(0xfff4e6, 1.3);
     fill.position.set(0, 1, 3);
     fill.target.position.set(0, 0, -5);
     this.camera.add(fill, fill.target);
     scene.add(this.camera);
-
-    const floorRadius = radius + 2.6;
-    const floor = new THREE.Mesh(
-      new THREE.CircleGeometry(floorRadius, 72),
-      new THREE.MeshStandardMaterial({ map: this.floorTexture(), roughness: 0.95 }),
-    );
-    floor.rotation.x = -Math.PI / 2;
-    floor.receiveShadow = true;
-    scene.add(floor);
-
-    const stone = new THREE.MeshStandardMaterial({ color: 0x6c6279, roughness: 0.95 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x3f384c, roughness: 1 });
-    const wall = new THREE.Mesh(
-      new THREE.CylinderGeometry(floorRadius, floorRadius, 0.9, 72, 1, true),
-      new THREE.MeshStandardMaterial({ color: 0x5d546b, roughness: 1, side: THREE.DoubleSide }),
-    );
-    wall.position.y = 0.45;
-    wall.receiveShadow = true;
-    scene.add(wall);
-    for (let tier = 0; tier < 3; tier++) {
-      const inner = floorRadius + tier * 1.3;
-      const step = new THREE.Mesh(new THREE.RingGeometry(inner, inner + 1.32, 72), tier % 2 ? stone : dark);
-      step.rotation.x = -Math.PI / 2;
-      step.position.y = 0.9 + tier * 0.55;
-      const riser = new THREE.Mesh(
-        new THREE.CylinderGeometry(inner + 1.3, inner + 1.3, 0.55, 72, 1, true),
-        wall.material,
-      );
-      riser.position.y = 1.18 + tier * 0.55;
-      scene.add(step, riser);
-    }
-
-    for (let i = 0; i < 6; i++) {
-      const angle = (i / 6) * Math.PI * 2 + 0.3;
-      const x = Math.cos(angle) * (floorRadius + 0.1);
-      const z = Math.sin(angle) * (floorRadius + 0.1);
-      const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.34, 2.3, 10), stone);
-      pillar.position.set(x, 1.15, z);
-      pillar.castShadow = true;
-      const flame = new THREE.Mesh(
-        new THREE.ConeGeometry(0.2, 0.62, 8),
-        new THREE.MeshBasicMaterial({ color: 0xffa234 }),
-      );
-      flame.position.set(x, 2.62, z);
-      const light = new THREE.PointLight(0xff8a3a, 22, 11, 1.8);
-      light.position.set(x * 0.94, 2.9, z * 0.94);
-      scene.add(pillar, flame, light);
-      this.flames.push({ light, flame, phase: i * 2.1 });
-    }
-
-    // The audience: loose pages in the stands, hopping when something dies.
-    const seats = 54 * 3;
-    this.crowd = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(0.42, 0.56, 0.05),
-      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }),
-      seats,
-    );
-    const tint = new THREE.Color();
-    for (let i = 0; i < seats; i++) {
-      this.crowd.setColorAt(i, tint.setHSL(Math.random(), 0.25, 0.42 + Math.random() * 0.22));
-    }
-    this.crowd.frustumCulled = false;
-    scene.add(this.crowd);
 
     this.particles = new THREE.InstancedMesh(
       new THREE.PlaneGeometry(1, 0.7),
@@ -238,47 +188,12 @@ export class Arena {
     scene.add(this.particles);
   }
 
-  private floorTexture(): THREE.CanvasTexture {
-    const size = 1024;
-    const canvas = createEl("canvas");
-    canvas.width = canvas.height = size;
-    const ctx = canvas.getContext("2d")!;
-    ctx.fillStyle = "#4d4258";
-    ctx.fillRect(0, 0, size, size);
-    ctx.translate(size / 2, size / 2);
-    const rings = 8;
-    const width = size / 2 / rings;
-    for (let ring = 0; ring < rings; ring++) {
-      const slabs = Math.max(6, ring * 7);
-      const offset = Math.random() * 6;
-      for (let s = 0; s < slabs; s++) {
-        const a = offset + (s / slabs) * Math.PI * 2;
-        const b = offset + ((s + 1) / slabs) * Math.PI * 2;
-        const gap = 3 / Math.max(width, ring * width);
-        ctx.fillStyle = `hsl(${28 + Math.random() * 14} ${14 + Math.random() * 8}% ${50 + Math.random() * 11}%)`;
-        ctx.beginPath();
-        ctx.arc(0, 0, (ring + 1) * width - 2, a + gap, b - gap);
-        ctx.arc(0, 0, ring * width + 2, b - gap, a + gap, true);
-        ctx.fill();
-      }
-    }
-    ctx.strokeStyle = "rgba(150,50,45,.6)";
-    ctx.lineWidth = 9;
-    ctx.beginPath();
-    ctx.arc(0, 0, size * 0.36, 0, Math.PI * 2);
-    ctx.stroke();
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.anisotropy = 4;
-    return texture;
-  }
-
   private buildActor(index: number): Actor {
     const { fighters } = this.battle;
     const fighter = fighters[index];
     const toughest = Math.max(...fighters.map((f) => f.hp));
     const size = 0.82 + 0.36 * Math.sqrt(fighter.hp / toughest);
-    const model = buildFighter(fighter, index, size);
+    const model = buildCharacter(fighter, index, size, pickGear(fighter, index, this.options.characters, this.options.weapons));
     this.scene.add(model.root);
 
     const angle = (index / fighters.length) * Math.PI * 2;
@@ -323,7 +238,7 @@ export class Arena {
 
     if (!this.ended && this.time >= this.battle.duration) {
       this.ended = true;
-      this.callbacks.onEnd();
+      this.options.onEnd();
     }
   };
 
@@ -334,13 +249,17 @@ export class Arena {
     while (this.resolved < events.length && events[this.resolved].impact <= this.time) this.impact(events[this.resolved++]);
     this.spreadOut(dt);
     this.actors.forEach((actor, i) => (actor.alive ? this.animate(actor, i, dt) : this.fall(actor, dt)));
+    this.moveProjectiles();
     this.animateWorld(dt);
     this.moveCamera(dt);
   }
 
   private begin(event: BattleEvent) {
     const attacker = this.actors[event.attacker];
-    attacker.action = { event, from: attacker.pos.clone() };
+    const time = event.impact - event.start;
+    // A shot leaves in time to land exactly on the impact.
+    const launch = event.impact - Math.min(time * 0.5, 0.42);
+    attacker.action = { event, from: attacker.pos.clone(), launch, launched: false };
     attacker.opponent = event.target;
     this.actors[event.target].opponent = event.attacker;
   }
@@ -367,9 +286,14 @@ export class Arena {
       target.spin.set(6 + Math.random() * 4, Math.random() * 6 - 3, Math.random() * 8 - 4);
       if (silent) target.model.root.visible = false;
     }
-    this.callbacks.onEvent(event);
+    this.options.onEvent(event);
     if (silent) return;
 
+    if (event.kind === "clash" && isRanged(attacker.model.weapon)) {
+      this.burst(head, 14, SPARK, 0.07, 5);
+      target.velocity.addScaledVector(push, 3);
+      return;
+    }
     if (event.kind === "clash") {
       this.burst(head.lerp(attacker.pos.clone().setY(1.1), 0.5), 14, SPARK, 0.07, 5);
       target.velocity.addScaledVector(push, 3);
@@ -418,11 +342,15 @@ export class Arena {
     let lookAt: THREE.Vector3 | null = this.actors[actor.opponent]?.alive ? this.actors[actor.opponent].pos : null;
 
     const action = actor.action;
+    const ranged = isRanged(model.weapon);
     if (action) {
       const { event, from } = action;
       const foe = this.actors[event.target];
       lookAt = foe.pos;
-      if (t < event.impact) {
+      if (ranged) {
+        swing = this.aimAndShoot(actor, foe, action);
+        if (t > event.impact + RECOVER) actor.action = null;
+      } else if (t < event.impact) {
         const p = clamp01((t - event.start) / (event.impact - event.start));
         const away = from.clone().sub(foe.pos).setY(0);
         if (away.lengthSq() < 0.001) away.set(1, 0, 0);
@@ -439,12 +367,12 @@ export class Arena {
       }
     }
 
-    if (!action || t >= action.event.impact) {
+    if (!action || ranged || t >= action.event.impact) {
       const r = champion ? 0 : this.ringRadius();
       const intro = clamp01(t / this.battle.introEnd);
       const home = new THREE.Vector3(Math.cos(actor.angle), 0, Math.sin(actor.angle));
       home.multiplyScalar(r + (1 - smooth(intro)) * (this.radius + 1.5 - r));
-      const pull = action ? 0 : champion ? 2 : 3.2;
+      const pull = action && !ranged ? 0 : champion ? 2 : 3.2;
       actor.pos.x = damp(actor.pos.x, home.x, pull, dt);
       actor.pos.z = damp(actor.pos.z, home.z, pull, dt);
       actor.pos.addScaledVector(actor.velocity, dt);
@@ -464,8 +392,6 @@ export class Arena {
     const speed = dt > 0 ? before.distanceTo(actor.pos) / dt : 0;
     actor.stride += dt * Math.min(22, 3 + speed * 4);
     const stepSize = Math.min(0.9, speed * 0.25);
-    model.legs[0].rotation.x = Math.sin(actor.stride) * stepSize;
-    model.legs[1].rotation.x = -Math.sin(actor.stride) * stepSize;
 
     const hurt = clamp01(1 - (t - actor.struckAt) / 0.35);
     const dodge = Math.sin(Math.PI * clamp01((t - actor.dodgedAt) / 0.4));
@@ -475,9 +401,73 @@ export class Arena {
     model.body.position.set(dodge * 0.5, hop + Math.abs(Math.sin(actor.stride)) * stepSize * 0.09, 0);
     model.body.rotation.set(0.05 + Math.min(0.25, speed * 0.03) - hurt * 0.55, 0, idle * 0.035 - dodge * 0.4);
     model.body.scale.set(1 + hurt * 0.12, 1 - hurt * 0.14 + idle * 0.012, 1);
-    model.sword.rotation.set(0.35 + swing, 0, 0.12 + idle * 0.05);
-    model.shield.rotation.x = -hurt * 0.4;
+    if (model.pose) {
+      model.pose({ time: t + index * 0.6, stride: actor.stride, step: stepSize, swing, ranged: ranged && !champion, hurt });
+    } else {
+      model.legs[0].rotation.x = Math.sin(actor.stride) * stepSize;
+      model.legs[1].rotation.x = -Math.sin(actor.stride) * stepSize;
+      model.sword.rotation.set((ranged && !champion ? 0.08 : 0.35) + swing, 0, 0.12 + idle * 0.05);
+      model.shield.rotation.x = -hurt * 0.4;
+    }
     for (const material of model.flash) material.emissive.setRGB(hurt * 0.85, hurt * 0.06, hurt * 0.04);
+  }
+
+  /** Draws, holds and fires. Returns how far the weapon is tilted. */
+  private aimAndShoot(actor: Actor, foe: Actor, action: NonNullable<Actor["action"]>): number {
+    const { event, launch } = action;
+    const { model } = actor;
+    const t = this.time;
+    const magic = model.weapon === "wand";
+    if (t < launch) {
+      const draw = smooth(clamp01((t - event.start) / Math.max(0.01, launch - event.start)));
+      if (model.ammo) {
+        model.ammo.visible = true;
+        if (magic) model.ammo.scale.setScalar(1 + draw * 1.1);
+        else model.ammo.position.z = -0.3 * draw;
+      }
+      return magic ? -0.7 * draw : -0.1 * draw;
+    }
+    if (!action.launched) {
+      action.launched = true;
+      if (model.ammo) model.ammo.visible = false;
+      const from = model.sword.localToWorld(new THREE.Vector3(0, magic ? 1 : 0.1, magic ? 0 : 0.4));
+      const mesh = buildProjectile(model.weapon, model.color);
+      mesh.scale.setScalar(event === this.battle.events.at(-1) ? 1.5 : 1.15);
+      this.scene.add(mesh);
+      const missed = event.kind === "attack" && !event.hit;
+      this.projectiles.push({
+        mesh, from, target: foe, launch, impact: event.impact,
+        wide: missed ? (event.target % 2 ? 1 : -1) * 1.1 : 0, trail: magic ? model.color : null,
+      });
+    }
+    const since = t - launch;
+    if (since > 0.35 && model.ammo) {
+      model.ammo.visible = true;
+      model.ammo.position.z = 0;
+      if (magic) model.ammo.scale.setScalar(1);
+    }
+    return magic ? 0.9 * (1 - clamp01(since / 0.4)) : -0.3 * (1 - clamp01(since / 0.25));
+  }
+
+  private moveProjectiles() {
+    this.projectiles = this.projectiles.filter((shot) => {
+      const p = (this.time - shot.launch) / Math.max(0.01, shot.impact - shot.launch);
+      // Hits end in the target, misses fly on past it.
+      if (p >= (shot.wide ? 1.9 : 1)) {
+        shot.mesh.removeFromParent();
+        disposeObject(shot.mesh);
+        return false;
+      }
+      const goal = shot.target.pos.clone().setY(shot.target.model.height * 0.52);
+      const side = new THREE.Vector3(goal.z - shot.from.z, 0, shot.from.x - goal.x).normalize();
+      goal.addScaledVector(side, shot.wide);
+      const next = shot.from.clone().lerp(goal, p);
+      next.y += Math.sin(Math.PI * Math.min(1, p)) * 0.35;
+      shot.mesh.position.copy(next);
+      shot.mesh.lookAt(goal.clone().sub(shot.from).add(next));
+      if (shot.trail) this.burst(next, 1, shot.trail, 0.11, 0.5, 0.5);
+      return true;
+    });
   }
 
   private fall(actor: Actor, dt: number) {
@@ -531,27 +521,9 @@ export class Arena {
 
   private animateWorld(dt: number) {
     const { dummy, time: t } = this;
-    for (const { light, flame, phase } of this.flames) {
-      const flicker = this.calm ? 1 : 1 + Math.sin(t * 11 + phase) * 0.12 + Math.sin(t * 23 + phase * 3) * 0.08;
-      light.intensity = 22 * flicker;
-      flame.scale.set(1, flicker * 1.05, 1);
-    }
-
     const won = this.resolved === this.battle.events.length;
     this.cheer = won ? 1 : damp(this.cheer, 0, 1.4, dt);
-    const perTier = this.crowd.count / 3;
-    for (let i = 0; i < this.crowd.count; i++) {
-      const tier = Math.floor(i / perTier);
-      const angle = ((i % perTier) / perTier) * Math.PI * 2 + tier * 0.06;
-      const r = this.radius + 3.25 + tier * 1.3;
-      const bounce = Math.abs(Math.sin(t * 7 + i * 1.9)) * this.cheer * 0.4;
-      dummy.position.set(Math.cos(angle) * r, 1.2 + tier * 0.55 + bounce, Math.sin(angle) * r);
-      dummy.rotation.set(0, -angle - Math.PI / 2, Math.sin(t * 2 + i) * 0.08);
-      dummy.scale.setScalar(1);
-      dummy.updateMatrix();
-      this.crowd.setMatrixAt(i, dummy.matrix);
-    }
-    this.crowd.instanceMatrix.needsUpdate = true;
+    this.world.update(t, this.cheer);
 
     if (won && t > this.confettiAt && t < this.battle.duration + 4) {
       this.confettiAt = t + 0.16;
@@ -586,13 +558,15 @@ export class Arena {
     const { battle, time: t, camera } = this;
     const living = this.actors.filter((a) => a.alive);
     const won = this.resolved === battle.events.length;
+    // A tall winner, hat and all, has to fit below its own name.
+    const tall = won ? Math.max(1, (living[0]?.model.height ?? 0) / 2.2) : 1;
     const target = new THREE.Vector3();
     for (const a of living) target.add(a.pos);
-    target.divideScalar(Math.max(1, living.length)).setY(won ? 1.3 : 0.95);
+    target.divideScalar(Math.max(1, living.length)).setY(won ? 1.3 * tall : 0.95);
 
     // Narrow panes see less sideways, so back off to keep the ring in frame.
     const fit = Math.max(1, 1.45 / camera.aspect);
-    const wanted = won ? 5.4 * Math.max(1, 1 / camera.aspect) : (4.6 + this.ringRadius() * 1.75) * fit;
+    const wanted = won ? 5.4 * tall * Math.max(1, 1 / camera.aspect) : (4.6 + this.ringRadius() * 1.75) * fit;
     this.distance = damp(this.distance, wanted, won ? 2.2 : 1.7, dt);
     this.focus.lerp(target, 1 - Math.exp(-3 * dt));
     this.orbit += dt * (this.calm ? 0.05 : t < battle.introEnd ? 0.55 : 0.17);

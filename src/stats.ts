@@ -1,5 +1,6 @@
 import { normalizeKey } from "./config";
 import { averageDice, parseDice, toText } from "./dice";
+import { parseHero, parseWeapon, type Hero, type WeaponKind } from "./options";
 import type { Stats } from "./sim";
 
 export type Fields = Record<string, unknown>;
@@ -67,6 +68,12 @@ function fromActions(sources: Fields[]): { attack?: number; damage?: string } {
   }
   return {};
 }
+
+/** How the fighter looks. None of it affects the odds. */
+export const readLooks = (sources: Fields[]): { weapon?: WeaponKind; hero?: Hero } => ({
+  weapon: parseWeapon(find(sources, "weapon, våben") ?? ""),
+  hero: parseHero(find(sources, "class, klasse") ?? ""),
+});
 
 export function readStats(sources: Fields[], keys: StatKeys, defaults: Stats): Stats {
   const action = fromActions(sources);

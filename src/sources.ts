@@ -1,9 +1,10 @@
-import { App, TFile, getAllTags, parseLinktext, parseYaml } from "obsidian";
-import { type BattleConfig, type PropertyFilter } from "./config";
+import { App, TFile, getAllTags, parseFrontMatterTags, parseLinktext, parseYaml } from "obsidian";
+import { hasPlace, type BattleConfig, type PropertyFilter } from "./config";
 import { createRng, randomSeed, shuffle, toText } from "./dice";
 import { MAX_FIGHTERS, type NoteBattleSettings } from "./settings";
 import type { Fighter } from "./sim";
-import { extractStatblock, normalizeFields, parseInlineFields, readStats } from "./stats";
+import { extractStatblock, normalizeFields, parseInlineFields, readLooks, readStats } from "./stats";
+import { readOpenTask, taskName, taskTags, type Task } from "./tasks";
 
 const frontmatter = (app: App, file: TFile) =>
   normalizeFields(app.metadataCache.getFileCache(file)?.frontmatter);
@@ -23,8 +24,13 @@ async function matchesProperties(app: App, file: TFile, filters: PropertyFilter[
   return missing.every((f) => valueMatches(inline[f.key], f.value));
 }
 
+const hasTag = (own: string[], wanted: string[]) =>
+  own.some((t) => wanted.some((tag) => t === tag || t.startsWith(`${tag}/`)));
+
 /** Folders, tags and properties narrow each other down; listed and linked notes are added on top. */
-export async function findNotes(app: App, config: BattleConfig, sourcePath: string): Promise<TFile[]> {
+async function findNotes(app: App, config: BattleConfig, sourcePath: string): Promise<TFile[]> {
+  // The note with the battle in it does not fight, but its tasks may.
+  const allowed = (file: TFile) => config.tasks || file.path !== sourcePath;
   const found = new Map<string, TFile>();
   const { folders, tags, properties } = config;
 
@@ -32,13 +38,13 @@ export async function findNotes(app: App, config: BattleConfig, sourcePath: stri
     for (const folder of folders) {
       if (folder && !app.vault.getFolderByPath(folder)) throw new Error(`There is no folder called "${folder}".`);
     }
-    let files = app.vault.getMarkdownFiles().filter((f) => f.path !== sourcePath);
+    let files = app.vault.getMarkdownFiles().filter(allowed);
     if (folders.length) files = files.filter((f) => folders.some((d) => !d || f.path.startsWith(`${d}/`)));
     if (tags.length) {
       files = files.filter((file) => {
         const cache = app.metadataCache.getFileCache(file);
         const own = ((cache && getAllTags(cache)) ?? []).map((t) => t.slice(1).toLowerCase());
-        return own.some((t) => tags.some((tag) => t === tag || t.startsWith(`${tag}/`)));
+        return hasTag(own, tags);
       });
     }
     if (properties.length) {
@@ -50,7 +56,7 @@ export async function findNotes(app: App, config: BattleConfig, sourcePath: stri
 
   const add = (link: string, required: boolean) => {
     const file = app.metadataCache.getFirstLinkpathDest(parseLinktext(link).path, sourcePath);
-    if (file?.extension === "md" && file.path !== sourcePath) found.set(file.path, file);
+    if (file?.extension === "md" && allowed(file)) found.set(file.path, file);
     else if (required) throw new Error(`Could not find the note "${link}".`);
   };
   for (const note of config.notes) add(note, true);
@@ -61,18 +67,56 @@ export async function findNotes(app: App, config: BattleConfig, sourcePath: stri
   return [...found.values()];
 }
 
-async function loadFighter(app: App, file: TFile, settings: NoteBattleSettings, fair: boolean): Promise<Fighter> {
-  const base = { id: file.path, name: file.basename };
-  if (fair) return { ...base, ...settings.defaults };
-  const text = await app.vault.cachedRead(file);
-  let statblock = {};
-  try {
-    statblock = normalizeFields(parseYaml(extractStatblock(text) ?? ""));
-  } catch {
-    // A broken statblock only means its values are not used.
+export interface Contender {
+  file: TFile;
+  task?: Task;
+}
+
+async function findTasks(app: App, file: TFile, tags: string[]): Promise<Contender[]> {
+  const cache = app.metadataCache.getFileCache(file);
+  const open = (cache?.listItems ?? []).filter((item) => item.task === " ");
+  if (!cache || !open.length) return [];
+
+  // A tag on a list item belongs to that item. Any other tag covers every task in the note.
+  const itemLines = new Set(cache.listItems?.map((item) => item.position.start.line));
+  const noteTags = [
+    ...(parseFrontMatterTags(cache.frontmatter) ?? []),
+    ...(cache.tags ?? []).filter((t) => !itemLines.has(t.position.start.line)).map((t) => t.tag),
+  ].map((t) => t.replace(/^#/, "").toLowerCase());
+  const covered = !tags.length || hasTag(noteTags, tags);
+
+  const lines = (await app.vault.cachedRead(file)).split("\n");
+  return open.flatMap((item) => {
+    const { line } = item.position.start;
+    const text = readOpenTask(lines[line]);
+    return text && (covered || hasTag(taskTags(text), tags)) ? [{ file, task: { line, text } }] : [];
+  });
+}
+
+/** Everyone who could be drawn for this battle. */
+export async function findContenders(app: App, config: BattleConfig, sourcePath: string): Promise<Contender[]> {
+  if (!config.tasks) return (await findNotes(app, config, sourcePath)).map((file) => ({ file }));
+  const where = hasPlace(config) ? config : { ...config, folders: [""] };
+  const files = await findNotes(app, where, sourcePath);
+  return (await Promise.all(files.map((file) => findTasks(app, file, config.tags)))).flat();
+}
+
+async function loadFighter(
+  app: App, { file, task }: Contender, settings: NoteBattleSettings, fair: boolean,
+): Promise<Fighter> {
+  const text = task ? task.text : await app.vault.cachedRead(file);
+  const sources = [parseInlineFields(text)];
+  if (!task) {
+    sources.unshift(frontmatter(app, file));
+    try {
+      sources.push(normalizeFields(parseYaml(extractStatblock(text) ?? "")));
+    } catch {
+      // A broken statblock only means its values are not used.
+    }
   }
-  const sources = [frontmatter(app, file), parseInlineFields(text), statblock];
-  return { ...base, ...readStats(sources, settings.keys, settings.defaults) };
+  const stats = fair ? settings.defaults : readStats(sources, settings.keys, settings.defaults);
+  const name = task ? taskName(task.text) : file.basename;
+  return { id: file.path, name, task, ...readLooks(sources), ...stats };
 }
 
 export const fighterLimit = (config: BattleConfig, settings: NoteBattleSettings) =>
@@ -81,11 +125,12 @@ export const fighterLimit = (config: BattleConfig, settings: NoteBattleSettings)
 export async function drawFighters(
   app: App, config: BattleConfig, settings: NoteBattleSettings, sourcePath: string,
 ): Promise<Fighter[]> {
-  const notes = await findNotes(app, config, sourcePath);
-  if (notes.length < 2) {
-    throw new Error(`A battle needs at least two notes, but ${notes.length ? "only one matches" : "none match"}.`);
+  const contenders = await findContenders(app, config, sourcePath);
+  if (contenders.length < 2) {
+    const found = contenders.length ? "only one matches" : "none match";
+    throw new Error(`A battle needs at least two ${config.tasks ? "unchecked tasks" : "notes"}, but ${found}.`);
   }
-  const drawn = shuffle(createRng(randomSeed()), notes).slice(0, fighterLimit(config, settings));
-  return Promise.all(drawn.map((file) => loadFighter(app, file, settings, config.fair ?? false)));
+  const drawn = shuffle(createRng(randomSeed()), contenders).slice(0, fighterLimit(config, settings));
+  return Promise.all(drawn.map((contender) => loadFighter(app, contender, settings, config.fair ?? false)));
 }
 
